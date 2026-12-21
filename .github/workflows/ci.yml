@@ -1,0 +1,32 @@
+name: CI
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: mirro, POSTGRES_PASSWORD: mirro, POSTGRES_DB: mirro }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 30
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+    env:
+      DATABASE_URL: postgres://mirro:mirro@localhost:5432/mirro
+      REDIS_URL: redis://localhost:6379
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - name: End-to-end (6 browsers, offline, AI undo, 2,000 objects)
+        run: |
+          npx playwright install --with-deps chromium
+          EVAL_HOOKS=1 AI_DISABLE=1 npm start > stack.log 2>&1 &
+          npx wait-on -t 30000 http://localhost:4000/api/health
+          npx playwright test
+      - if: failure()
+        run: cat stack.log || true

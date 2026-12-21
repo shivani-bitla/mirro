@@ -1,0 +1,686 @@
+// Imperative canvas controller: camera, tools, pointer/keyboard interaction,
+// text editing overlay, and the render loop. React only renders chrome around it.
+import { drawScene, drawGrid, drawObject, FONT, layoutText } from './render.js';
+import { connectorPoints, distToSegment, intersects, contains, boundsOf, rectOf } from './geometry.js';
+import { DEFAULTS } from '@mirro/shared';
+
+const HANDLE = 9; // px
+const MIN_ZOOM = 0.03, MAX_ZOOM = 6;
+export const STICKY_COLORS = ['#fff176', '#ffcc80', '#f48fb1', '#ce93d8', '#90caf9', '#80deea', '#a5d6a7', '#e0e0e0'];
+
+export class CanvasController {
+  constructor({ canvas, host, store, onChange }) {
+    this.canvas = canvas;
+    this.host = host;
+    this.store = store;
+    this.onChange = onChange || (() => {});
+    this.ctx = canvas.getContext('2d');
+    this.cam = { x: 0, y: 0, zoom: 1 };
+    this.tool = 'select';
+    this.selection = new Set();
+    this.drag = null;
+    this.hover = null;
+    this.editing = null;
+    this.spaceDown = false;
+    this.dirty = true;
+    this.commentCounts = new Map();
+    this.clipboard = null;
+    this.stats = { drawn: 0, fps: 0, frameMs: 0 };
+    this.lastCursorSent = 0;
+
+    const saved = localStorage.getItem(`mirro.cam.${store.boardId}`);
+    if (saved) try { this.cam = JSON.parse(saved); } catch { /* ignore */ }
+    this.hasSavedCam = Boolean(saved);
+
+    this.resize = this.resize.bind(this);
+    this.loop = this.loop.bind(this);
+    this.ro = new ResizeObserver(this.resize);
+    this.ro.observe(host);
+    this.resize();
+
+    this.bind(canvas, 'pointerdown', this.onPointerDown);
+    this.bind(window, 'pointermove', this.onPointerMove);
+    this.bind(window, 'pointerup', this.onPointerUp);
+    this.bind(canvas, 'pointerleave', () => store.setCursor(null));
+    this.bind(canvas, 'wheel', this.onWheel, { passive: false });
+    this.bind(canvas, 'dblclick', this.onDblClick);
+    this.bind(window, 'keydown', this.onKeyDown);
+    this.bind(window, 'keyup', (e) => { if (e.code === 'Space') { this.spaceDown = false; this.updateCursor(); } });
+    this.bind(canvas, 'contextmenu', (e) => e.preventDefault());
+
+    this.unsub = store.on((type, data) => {
+      if (type === 'objects') {
+        // drop selection of objects someone else deleted
+        for (const id of [...this.selection]) if (!store.get(id)) this.selection.delete(id);
+        if (this.editing && !store.get(this.editing.id)) this.finishEditing();
+        else if (this.editing && data?.has(this.editing.id)) this.syncEditorFromDoc();
+        this.emitChange();
+      }
+      if (type === 'load' && !this.hasSavedCam) this.zoomToFit();
+      this.dirty = true;
+    });
+    store.awareness.on('change', () => (this.dirty = true));
+    this.raf = requestAnimationFrame(this.loop);
+  }
+
+  bind(target, ev, fn, opts) {
+    const h = fn.bind(this);
+    target.addEventListener(ev, h, opts);
+    (this.bindings ||= []).push(() => target.removeEventListener(ev, h, opts));
+  }
+
+  destroy() {
+    cancelAnimationFrame(this.raf);
+    this.ro.disconnect();
+    this.bindings.forEach((u) => u());
+    this.unsub();
+    this.editor?.remove();
+  }
+
+  emitChange() {
+    this.onChange({ selection: [...this.selection], tool: this.tool, zoom: this.cam.zoom });
+  }
+
+  // ---------- coordinates ----------
+  resize() {
+    const r = this.host.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    this.w = r.width;
+    this.h = r.height;
+    this.canvas.width = Math.round(r.width * dpr);
+    this.canvas.height = Math.round(r.height * dpr);
+    this.canvas.style.width = `${r.width}px`;
+    this.canvas.style.height = `${r.height}px`;
+    this.dpr = dpr;
+    this.dirty = true;
+  }
+
+  toWorld(sx, sy) {
+    return { x: sx / this.cam.zoom + this.cam.x, y: sy / this.cam.zoom + this.cam.y };
+  }
+
+  toScreen(wx, wy) {
+    return { x: (wx - this.cam.x) * this.cam.zoom, y: (wy - this.cam.y) * this.cam.zoom };
+  }
+
+  eventPoint(e) {
+    const r = this.canvas.getBoundingClientRect();
+    return { sx: e.clientX - r.left, sy: e.clientY - r.top };
+  }
+
+  viewRect() {
+    return { x: this.cam.x, y: this.cam.y, w: this.w / this.cam.zoom, h: this.h / this.cam.zoom };
+  }
+
+  viewCenter() {
+    const v = this.viewRect();
+    return { x: v.x + v.w / 2, y: v.y + v.h / 2 };
+  }
+
+  setZoom(zoom, sx = this.w / 2, sy = this.h / 2) {
+    const z = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom));
+    const before = this.toWorld(sx, sy);
+    this.cam.zoom = z;
+    this.cam.x = before.x - sx / z;
+    this.cam.y = before.y - sy / z;
+    this.camChanged();
+  }
+
+  camChanged() {
+    this.dirty = true;
+    this.positionEditor();
+    clearTimeout(this.camSave);
+    this.camSave = setTimeout(() => localStorage.setItem(`mirro.cam.${this.store.boardId}`, JSON.stringify(this.cam)), 300);
+    this.emitChange();
+  }
+
+  zoomToFit(objs) {
+    const list = objs || this.store.list();
+    const b = boundsOf(list, (id) => this.store.get(id));
+    if (!b) {
+      this.cam = { x: -this.w / 2, y: -this.h / 2, zoom: 1 };
+      return this.camChanged();
+    }
+    const pad = 80;
+    const zoom = Math.max(MIN_ZOOM, Math.min(1.5, Math.min((this.w - pad * 2) / (b.w || 1), (this.h - pad * 2) / (b.h || 1))));
+    this.cam = { zoom, x: b.x + b.w / 2 - this.w / 2 / zoom, y: b.y + b.h / 2 - this.h / 2 / zoom };
+    this.camChanged();
+  }
+
+  focusObject(id) {
+    const o = this.store.get(id);
+    if (!o) return;
+    this.selection = new Set([id]);
+    this.store.setSelection([id]);
+    const zoom = Math.min(1.2, Math.max(this.cam.zoom, 0.6));
+    this.cam = { zoom, x: o.x + (o.w || 0) / 2 - this.w / 2 / zoom, y: o.y + (o.h || 0) / 2 - this.h / 2 / zoom };
+    this.camChanged();
+  }
+
+  // ---------- hit testing ----------
+  hitTest(wx, wy) {
+    const list = this.store.list();
+    const tol = 6 / this.cam.zoom;
+    const get = (id) => this.store.get(id);
+    for (let i = list.length - 1; i >= 0; i--) {
+      const o = list[i];
+      if (o.type === 'connector') {
+        const p = connectorPoints(o, get);
+        if (p && distToSegment({ x: wx, y: wy }, p.a, p.b) < tol) return o;
+      } else if (wx >= o.x && wx <= o.x + o.w && wy >= o.y && wy <= o.y + o.h) {
+        return o;
+      }
+    }
+    return null;
+  }
+
+  handleAt(sx, sy) {
+    if (this.selection.size !== 1) return null;
+    const o = this.store.get([...this.selection][0]);
+    if (!o || o.type === 'connector') return null;
+    const a = this.toScreen(o.x, o.y), b = this.toScreen(o.x + o.w, o.y + o.h);
+    const corners = { nw: [a.x, a.y], ne: [b.x, a.y], sw: [a.x, b.y], se: [b.x, b.y] };
+    for (const [k, [hx, hy]] of Object.entries(corners)) {
+      if (Math.abs(sx - hx) <= HANDLE && Math.abs(sy - hy) <= HANDLE) return { handle: k, obj: o };
+    }
+    return null;
+  }
+
+  // ---------- tools ----------
+  setTool(tool) {
+    this.tool = tool;
+    this.updateCursor();
+    this.emitChange();
+  }
+
+  updateCursor() {
+    const c = this.spaceDown || this.tool === 'hand' ? (this.drag?.kind === 'pan' ? 'grabbing' : 'grab') : this.tool === 'select' ? 'default' : 'crosshair';
+    this.canvas.style.cursor = c;
+  }
+
+  select(ids) {
+    this.selection = new Set(ids);
+    this.store.setSelection([...this.selection]);
+    this.dirty = true;
+    this.emitChange();
+  }
+
+  // ---------- pointer ----------
+  onPointerDown(e) {
+    if (this.editing) this.finishEditing();
+    this.canvas.focus?.();
+    const { sx, sy } = this.eventPoint(e);
+    const wp = this.toWorld(sx, sy);
+    this.canvas.setPointerCapture?.(e.pointerId);
+    this.store.stopCapturing();
+
+    if (e.button === 1 || e.button === 2 || this.spaceDown || this.tool === 'hand') {
+      this.drag = { kind: 'pan', sx, sy, cam: { ...this.cam } };
+      this.updateCursor();
+      return;
+    }
+    const ro = this.store.readOnly;
+
+    if (this.tool !== 'select' && !ro) {
+      if (this.tool === 'connector') {
+        const hit = this.hitTest(wp.x, wp.y);
+        this.drag = { kind: 'connect', from: hit && hit.type !== 'connector' ? hit.id : null, start: wp, cur: wp };
+      } else {
+        this.drag = { kind: 'create', type: this.tool, start: wp, cur: wp };
+      }
+      return;
+    }
+
+    if (!ro) {
+      const h = this.handleAt(sx, sy);
+      if (h) {
+        this.drag = { kind: 'resize', id: h.obj.id, handle: h.handle, orig: rectOf(h.obj), start: wp };
+        return;
+      }
+    }
+    const hit = this.hitTest(wp.x, wp.y);
+    if (hit) {
+      if (e.shiftKey) {
+        const s = new Set(this.selection);
+        s.has(hit.id) ? s.delete(hit.id) : s.add(hit.id);
+        this.select(s);
+      } else if (!this.selection.has(hit.id)) {
+        this.select([hit.id]);
+      }
+      if (ro) return;
+      // moving a frame carries along everything fully inside it
+      const moving = new Set(this.selection);
+      for (const id of this.selection) {
+        const o = this.store.get(id);
+        if (o?.type === 'frame') {
+          for (const other of this.store.list()) {
+            if (other.type !== 'connector' && other.id !== id && contains(rectOf(o), rectOf(other))) moving.add(other.id);
+          }
+        }
+      }
+      const orig = new Map();
+      for (const id of moving) {
+        const o = this.store.get(id);
+        if (o && (o.type !== 'connector' || (!o.from && !o.to))) orig.set(id, { x: o.x || 0, y: o.y || 0 });
+      }
+      this.drag = { kind: 'move', start: wp, orig, moved: false };
+    } else {
+      if (!e.shiftKey) this.select([]);
+      this.drag = { kind: 'marquee', start: wp, cur: wp, base: new Set(this.selection) };
+    }
+  }
+
+  onPointerMove(e) {
+    const { sx, sy } = this.eventPoint(e);
+    const wp = this.toWorld(sx, sy);
+    const now = performance.now();
+    if (now - this.lastCursorSent > 40 && sx >= 0 && sy >= 0 && sx <= this.w && sy <= this.h) {
+      this.lastCursorSent = now;
+      this.store.setCursor({ x: Math.round(wp.x), y: Math.round(wp.y) });
+    }
+    const d = this.drag;
+    if (!d) {
+      if (this.tool === 'select' && !this.spaceDown) {
+        const h = !this.store.readOnly && this.handleAt(sx, sy);
+        this.canvas.style.cursor = h ? (h.handle === 'nw' || h.handle === 'se' ? 'nwse-resize' : 'nesw-resize') : 'default';
+      }
+      return;
+    }
+    if (d.kind === 'pan') {
+      this.cam.x = d.cam.x - (sx - d.sx) / this.cam.zoom;
+      this.cam.y = d.cam.y - (sy - d.sy) / this.cam.zoom;
+      this.camChanged();
+    } else if (d.kind === 'move') {
+      const dx = wp.x - d.start.x, dy = wp.y - d.start.y;
+      if (!d.moved && Math.hypot(dx, dy) * this.cam.zoom < 3) return;
+      d.moved = true;
+      d.pending = [...d.orig].map(([id, p]) => [id, { x: Math.round(p.x + dx), y: Math.round(p.y + dy) }]);
+      this.scheduleWrite();
+    } else if (d.kind === 'resize') {
+      const o = d.orig;
+      let { x, y, w, h } = o;
+      const dx = wp.x - d.start.x, dy = wp.y - d.start.y;
+      if (d.handle.includes('e')) w = o.w + dx;
+      if (d.handle.includes('s')) h = o.h + dy;
+      if (d.handle.includes('w')) { x = o.x + dx; w = o.w - dx; }
+      if (d.handle.includes('n')) { y = o.y + dy; h = o.h - dy; }
+      const min = 20;
+      if (w < min) { if (d.handle.includes('w')) x = o.x + o.w - min; w = min; }
+      if (h < min) { if (d.handle.includes('n')) y = o.y + o.h - min; h = min; }
+      if (e.shiftKey && this.store.get(d.id)?.type === 'sticky') h = w;
+      d.pending = [[d.id, { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) }]];
+      this.scheduleWrite();
+    } else {
+      d.cur = wp;
+      if (d.kind === 'marquee') {
+        const r = normRect(d.start, d.cur);
+        const ids = new Set(d.base);
+        for (const o of this.store.list()) {
+          const or = o.type === 'connector' ? null : rectOf(o);
+          if (or && contains(r, or)) ids.add(o.id);
+        }
+        this.selection = ids;
+        this.emitChange();
+      }
+      this.dirty = true;
+    }
+  }
+
+  /** Batch drag writes to one CRDT transaction per animation frame. */
+  scheduleWrite() {
+    if (this.writeQueued) return;
+    this.writeQueued = true;
+    requestAnimationFrame(() => {
+      this.writeQueued = false;
+      const d = this.drag;
+      if (d?.pending) {
+        this.store.updateMany(d.pending);
+        d.pending = null;
+      }
+    });
+  }
+
+  onPointerUp(e) {
+    const d = this.drag;
+    if (!d) return;
+    this.drag = null;
+    if (d.pending) this.store.updateMany(d.pending);
+    this.store.stopCapturing();
+    const { sx, sy } = this.eventPoint(e);
+    const wp = this.toWorld(sx, sy);
+    if (d.kind === 'pan') this.updateCursor();
+    else if (d.kind === 'marquee') this.select(this.selection);
+    else if (d.kind === 'create') this.finishCreate(d, wp);
+    else if (d.kind === 'connect') this.finishConnect(d, wp);
+    this.dirty = true;
+  }
+
+  finishCreate(d, wp) {
+    const type = d.type;
+    const r = normRect(d.start, wp);
+    const def = DEFAULTS[type] || { w: 200, h: 120 };
+    const dragged = r.w * this.cam.zoom > 8 && r.h * this.cam.zoom > 8 && type !== 'sticky';
+    const box = dragged ? r : { x: d.start.x - def.w / 2, y: d.start.y - def.h / 2, w: def.w, h: def.h };
+    const fields = { type, x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.w), h: Math.round(box.h), text: '' };
+    if (type === 'sticky') fields.fill = this.lastStickyColor || '#fff176';
+    if (type === 'frame') {
+      fields.text = 'Frame';
+      const min = Math.min(0, ...this.store.list().map((o) => o.z || 0));
+      fields.z = min - 1;
+    }
+    const id = this.store.create(fields);
+    this.setTool('select');
+    this.select([id]);
+    if (type !== 'frame') this.startEditing(id);
+  }
+
+  finishConnect(d, wp) {
+    const hit = this.hitTest(wp.x, wp.y);
+    const to = hit && hit.type !== 'connector' && hit.id !== d.from ? hit.id : null;
+    if (!d.from && !to && Math.hypot(wp.x - d.start.x, wp.y - d.start.y) * this.cam.zoom < 10) return;
+    const f = { type: 'connector', text: '' };
+    if (d.from) f.from = d.from;
+    if (to) f.to = to;
+    // free endpoints are stored in x/y (start) and x+w/y+h (end)
+    f.x = Math.round(d.start.x);
+    f.y = Math.round(d.start.y);
+    f.w = Math.round(wp.x - d.start.x);
+    f.h = Math.round(wp.y - d.start.y);
+    if (!d.from) { f.x = Math.round(d.start.x); f.y = Math.round(d.start.y); }
+    if (d.from && !to) { f.x = Math.round(wp.x); f.y = Math.round(wp.y); f.w = 0; f.h = 0; }
+    const id = this.store.create(f);
+    this.select([id]);
+  }
+
+  onWheel(e) {
+    e.preventDefault();
+    const { sx, sy } = this.eventPoint(e);
+    if (e.ctrlKey || e.metaKey) {
+      this.setZoom(this.cam.zoom * Math.exp(-e.deltaY * 0.01), sx, sy);
+    } else {
+      const k = e.deltaMode === 1 ? 20 : 1;
+      this.cam.x += (e.deltaX * k) / this.cam.zoom;
+      this.cam.y += (e.deltaY * k) / this.cam.zoom;
+      this.camChanged();
+    }
+  }
+
+  onDblClick(e) {
+    const { sx, sy } = this.eventPoint(e);
+    const wp = this.toWorld(sx, sy);
+    const hit = this.hitTest(wp.x, wp.y);
+    if (this.store.readOnly) return;
+    // double-click on a frame's title edits it; anywhere else in the frame adds a note
+    const onFrameBody = hit?.type === 'frame' && wp.y > hit.y + 56;
+    if (hit && !onFrameBody) this.startEditing(hit.id);
+    else {
+      const id = this.store.create({ type: 'sticky', x: Math.round(wp.x - 100), y: Math.round(wp.y - 100), fill: this.lastStickyColor || '#fff176' });
+      this.select([id]);
+      this.startEditing(id);
+    }
+  }
+
+  // ---------- keyboard ----------
+  onKeyDown(e) {
+    const t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+    const mod = e.ctrlKey || e.metaKey;
+    const ro = this.store.readOnly;
+    if (e.code === 'Space') { this.spaceDown = true; this.updateCursor(); e.preventDefault(); return; }
+    if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? this.store.redo() : this.store.undo(); return; }
+    if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); this.store.redo(); return; }
+    if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); this.select(this.store.list().map((o) => o.id)); return; }
+    if (mod && e.key.toLowerCase() === 'c') { this.copy(); return; }
+    if (mod && e.key.toLowerCase() === 'v' && !ro) { e.preventDefault(); this.paste(); return; }
+    if (mod && e.key.toLowerCase() === 'd' && !ro) { e.preventDefault(); this.copy(); this.paste(20); return; }
+    if (mod && (e.key === '=' || e.key === '+')) { e.preventDefault(); this.setZoom(this.cam.zoom * 1.25); return; }
+    if (mod && e.key === '-') { e.preventDefault(); this.setZoom(this.cam.zoom / 1.25); return; }
+    if (e.shiftKey && e.key === '!') { this.zoomToFit(); return; }
+    if (mod) return;
+    if ((e.key === 'Delete' || e.key === 'Backspace') && !ro && this.selection.size) {
+      e.preventDefault();
+      this.store.remove([...this.selection]);
+      this.select([]);
+      return;
+    }
+    if (e.key === 'Escape') { this.select([]); this.setTool('select'); return; }
+    if (e.key === 'Enter' && this.selection.size === 1 && !ro) { e.preventDefault(); this.startEditing([...this.selection][0]); return; }
+    if (e.key.startsWith('Arrow') && this.selection.size && !ro) {
+      e.preventDefault();
+      const step = e.shiftKey ? 50 : 5;
+      const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+      const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+      this.store.updateMany([...this.selection].map((id) => this.store.get(id)).filter(Boolean).map((o) => [o.id, { x: (o.x || 0) + dx, y: (o.y || 0) + dy }]));
+      return;
+    }
+    const tools = { v: 'select', h: 'hand', s: 'sticky', r: 'rect', o: 'ellipse', t: 'text', c: 'connector', f: 'frame' };
+    const tool = tools[e.key.toLowerCase()];
+    if (tool && (!ro || tool === 'select' || tool === 'hand')) this.setTool(tool);
+  }
+
+  copy() {
+    const ids = new Set(this.selection);
+    if (!ids.size) return;
+    this.clipboard = this.store.list().filter((o) => ids.has(o.id) && (o.type !== 'connector' || (ids.has(o.from) || !o.from) && (ids.has(o.to) || !o.to)));
+  }
+
+  paste(offset = 40) {
+    if (!this.clipboard?.length) return;
+    const items = this.clipboard.map((o) => {
+      const { id, z, aiAction, createdBy, ...rest } = o;
+      return { ...rest, ref: id, x: (o.x || 0) + offset, y: (o.y || 0) + offset };
+    });
+    const ids = this.store.insert(items);
+    this.clipboard = items.map((it, i) => ({ ...it, id: ids[i], from: it.from, to: it.to }));
+    this.clipboard = this.store.list().filter((o) => ids.includes(o.id));
+    this.select(ids);
+  }
+
+  // ---------- text editing ----------
+  startEditing(id) {
+    const o = this.store.get(id);
+    if (!o || this.store.readOnly) return;
+    if (o.type === 'connector') {
+      const label = prompt('Connector label', o.text || '');
+      if (label !== null) this.store.update(id, { text: label });
+      return;
+    }
+    this.finishEditing();
+    const ta = document.createElement('textarea');
+    ta.className = 'mirro-editor';
+    ta.value = o.text || '';
+    ta.spellcheck = true;
+    this.host.appendChild(ta);
+    this.editor = ta;
+    this.editing = { id, type: o.type };
+    ta.addEventListener('input', () => this.store.update(id, { text: ta.value }));
+    ta.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) {
+        e.preventDefault();
+        this.finishEditing();
+      }
+      e.stopPropagation();
+    });
+    ta.addEventListener('blur', () => setTimeout(() => this.editing?.id === id && this.finishEditing(), 0));
+    this.positionEditor();
+    ta.focus();
+    ta.select();
+    this.dirty = true;
+  }
+
+  syncEditorFromDoc() {
+    // someone else typed in the note we're editing: merge their text in, keep our caret
+    const o = this.store.get(this.editing.id);
+    const ta = this.editor;
+    if (!o || !ta || ta.value === (o.text || '')) return;
+    const pos = ta.selectionStart;
+    const before = ta.value.slice(0, pos);
+    ta.value = o.text || '';
+    const idx = ta.value.indexOf(before) === 0 ? pos : Math.min(pos, ta.value.length);
+    ta.setSelectionRange(idx, idx);
+    this.positionEditor();
+  }
+
+  positionEditor() {
+    if (!this.editing || !this.editor) return;
+    const o = this.store.get(this.editing.id);
+    if (!o) return;
+    const z = this.cam.zoom;
+    const p = this.toScreen(o.x, o.y);
+    const ta = this.editor;
+    const isFrame = o.type === 'frame';
+    const size = isFrame ? 20 : layoutText(o, o.type === 'sticky' ? 14 : 10).size;
+    Object.assign(ta.style, {
+      left: `${p.x}px`, top: `${p.y}px`,
+      width: `${o.w * z}px`, height: `${(isFrame ? 50 : o.h) * z}px`,
+      fontSize: `${size * z}px`, fontFamily: FONT,
+      padding: `${(o.type === 'sticky' ? 14 : o.type === 'text' ? 4 : 10) * z}px`,
+      textAlign: o.type === 'text' || isFrame ? 'left' : 'center',
+      background: o.type === 'sticky' ? o.fill || '#fff176' : 'rgba(255,255,255,0.95)',
+      fontWeight: isFrame ? 600 : 400,
+    });
+  }
+
+  finishEditing() {
+    if (!this.editing) return;
+    const { id, type } = this.editing;
+    const ta = this.editor;
+    this.editing = null;
+    this.editor = null;
+    ta?.remove();
+    const o = this.store.get(id);
+    if (o && type === 'text' && !(o.text || '').trim()) this.store.remove([id]);
+    this.store.stopCapturing();
+    this.dirty = true;
+  }
+
+  // ---------- render loop ----------
+  loop(t) {
+    this.raf = requestAnimationFrame(this.loop);
+    if (!this.dirty) return;
+    this.dirty = false;
+    const t0 = performance.now();
+    this.render();
+    const dt = performance.now() - t0;
+    this.stats.frameMs = this.stats.frameMs * 0.9 + dt * 0.1;
+    if (this.lastFrame) this.stats.fps = this.stats.fps * 0.9 + (1000 / Math.max(1, t - this.lastFrame)) * 0.1;
+    this.lastFrame = t;
+  }
+
+  render() {
+    const { ctx, cam, dpr } = this;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#f7f7f9';
+    ctx.fillRect(0, 0, this.w, this.h);
+    ctx.setTransform(dpr * cam.zoom, 0, 0, dpr * cam.zoom, -cam.x * cam.zoom * dpr, -cam.y * cam.zoom * dpr);
+    const view = this.viewRect();
+    drawGrid(ctx, view, cam.zoom);
+    const get = (id) => this.store.get(id);
+    this.stats.drawn = drawScene(ctx, this.store.list(), { view, zoom: cam.zoom, get, editingId: this.editing?.id, commentCounts: this.commentCounts });
+
+    // previews
+    const d = this.drag;
+    if (d?.kind === 'create') {
+      const r = normRect(d.start, d.cur);
+      ctx.strokeStyle = '#5b5bd6';
+      ctx.setLineDash([6 / cam.zoom, 4 / cam.zoom]);
+      ctx.lineWidth = 1.5 / cam.zoom;
+      ctx.strokeRect(r.x, r.y, r.w, r.h);
+      ctx.setLineDash([]);
+    }
+    if (d?.kind === 'connect') {
+      const from = d.from ? get(d.from) : null;
+      drawObject(ctx, { type: 'connector', from: d.from, x: d.cur.x, y: d.cur.y, w: 0, h: 0, ...(from ? {} : { x: d.start.x, y: d.start.y, w: d.cur.x - d.start.x, h: d.cur.y - d.start.y }) }, { zoom: cam.zoom, get });
+    }
+
+    // remote selections
+    const peers = this.store.peers();
+    for (const p of peers) {
+      for (const id of p.selection || []) {
+        const o = get(id);
+        if (!o || o.type === 'connector') continue;
+        ctx.strokeStyle = p.user.color;
+        ctx.lineWidth = 2 / cam.zoom;
+        ctx.strokeRect(o.x - 4 / cam.zoom, o.y - 4 / cam.zoom, o.w + 8 / cam.zoom, o.h + 8 / cam.zoom);
+      }
+    }
+
+    // my selection
+    ctx.strokeStyle = '#5b5bd6';
+    ctx.lineWidth = 2 / cam.zoom;
+    for (const id of this.selection) {
+      const o = get(id);
+      if (!o) continue;
+      if (o.type === 'connector') {
+        const p = connectorPoints(o, get);
+        if (!p) continue;
+        ctx.fillStyle = '#5b5bd6';
+        for (const q of [p.a, p.b]) {
+          ctx.beginPath();
+          ctx.arc(q.x, q.y, 5 / cam.zoom, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        continue;
+      }
+      ctx.strokeRect(o.x, o.y, o.w, o.h);
+    }
+
+    // screen-space overlays
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (this.selection.size === 1 && !this.store.readOnly) {
+      const o = get([...this.selection][0]);
+      if (o && o.type !== 'connector') {
+        const a = this.toScreen(o.x, o.y), b = this.toScreen(o.x + o.w, o.y + o.h);
+        ctx.fillStyle = '#fff';
+        ctx.strokeStyle = '#5b5bd6';
+        ctx.lineWidth = 1.5;
+        for (const [hx, hy] of [[a.x, a.y], [b.x, a.y], [a.x, b.y], [b.x, b.y]]) {
+          ctx.fillRect(hx - 5, hy - 5, 10, 10);
+          ctx.strokeRect(hx - 5, hy - 5, 10, 10);
+        }
+      }
+    }
+    if (d?.kind === 'marquee') {
+      const r = normRect(d.start, d.cur);
+      const a = this.toScreen(r.x, r.y);
+      ctx.fillStyle = 'rgba(91,91,214,0.08)';
+      ctx.strokeStyle = 'rgba(91,91,214,0.7)';
+      ctx.lineWidth = 1;
+      ctx.fillRect(a.x, a.y, r.w * cam.zoom, r.h * cam.zoom);
+      ctx.strokeRect(a.x, a.y, r.w * cam.zoom, r.h * cam.zoom);
+    }
+    for (const p of peers) {
+      if (!p.cursor) continue;
+      const s = this.toScreen(p.cursor.x, p.cursor.y);
+      if (s.x < -20 || s.y < -20 || s.x > this.w + 20 || s.y > this.h + 20) continue;
+      ctx.fillStyle = p.user.color;
+      ctx.beginPath();
+      ctx.moveTo(s.x, s.y);
+      ctx.lineTo(s.x + 3, s.y + 17);
+      ctx.lineTo(s.x + 7.5, s.y + 12);
+      ctx.lineTo(s.x + 14, s.y + 12);
+      ctx.closePath();
+      ctx.fill();
+      ctx.font = `600 12px ${FONT}`;
+      const tw = ctx.measureText(p.user.name).width;
+      ctx.beginPath();
+      ctx.roundRect ? ctx.roundRect(s.x + 12, s.y + 16, tw + 12, 20, 6) : ctx.rect(s.x + 12, s.y + 16, tw + 12, 20);
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(p.user.name, s.x + 18, s.y + 26.5);
+    }
+  }
+
+  setCommentCounts(map) {
+    this.commentCounts = map;
+    this.dirty = true;
+  }
+}
+
+export function normRect(a, b) {
+  return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) };
+}
+
+export { intersects };

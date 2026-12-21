@@ -1,0 +1,13 @@
+{
+  "name": "@mirro/shared",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./node": "./src/node.js"
+  },
+  "dependencies": {
+    "yjs": "^13.6.27"
+  }
+}

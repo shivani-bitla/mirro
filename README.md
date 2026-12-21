@@ -1,1 +1,93 @@
-# mirro
+# Mirro
+
+An infinite, multiplayer whiteboard for retros, brainstorms and system design sessions. Many people edit at once without conflicts, offline edits merge cleanly, and an AI facilitator clusters sticky notes into themes, turns text into diagrams, summarises the board and critiques system designs.
+
+- **Realtime and offline**: Yjs CRDT over WebSockets, live cursors and selections, IndexedDB offline cache, reconnect and merge.
+- **Canvas**: infinite pan and zoom; sticky notes, rectangles, ellipses, text, connectors and frames; select, multi-select, move, resize, copy/paste, z-order, colours; per-user undo and redo.
+- **Workspaces and roles**: owner, editor, commenter and viewer, enforced on the server (HTTP and WebSocket); invites and revocable share links.
+- **Persistence and history**: snapshot plus incremental-update storage with compaction, autosaved and named versions, restore (itself undoable).
+- **Comments**: threads on objects or the board, @mentions, reply and mention notifications, resolve and reopen.
+- **AI facilitator**: cluster, text to diagram, summary with action items, design critique. Runs asynchronously with progress; results land as one CRDT edit that everyone sees and anyone with edit rights can undo.
+- **Extras**: PNG, SVG and PDF export; retro, user journey and system design templates; voice to sticky notes; two sync instances scaled out with Redis pub/sub.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for how it works (conflict resolution, storage, undoable AI edits) and [DEPLOY.md](DEPLOY.md) to run it on Railway.
+
+## Run locally
+
+Requirements: Node 20+, Postgres 14+, Redis (optional with one sync instance).
+
+```bash
+npm install
+cp .env.example .env            # then edit if needed; export the variables or use your shell's dotenv
+npm run build                   # builds the web client into apps/web/dist
+EVAL_HOOKS=1 npm start          # sync on :4001, api + web on :4000, AI worker
+open http://localhost:4000
+```
+
+The schema is created automatically on boot (`db/schema.sql`). For hot reload of the client run `npm run dev:web` and open http://localhost:5173.
+
+Or the whole stack, including two sync instances behind Redis:
+
+```bash
+docker compose up --build       # http://localhost:4000
+```
+
+Set `ANTHROPIC_API_KEY` for the worker to use Claude (`claude-opus-5-5` by default, `AI_MODEL` to change). Without a key the facilitator still works using built-in heuristics, and job results say `engine: heuristic`.
+
+## Test hooks (for automated grading)
+
+Enabled with `EVAL_HOOKS=1` on the api service.
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/api/eval/session` | Creates a board with four users. Returns `{board_id, owner_token, editor_token, commenter_token, viewer_token}`. |
+| GET | `/api/boards/{board_id}/objects` | `{"objects": [{id, type, x, y, w, h, text, ...}]}` (viewer and up) |
+| POST | `/api/boards/{board_id}/objects` | `{type: sticky\|rect\|ellipse\|text\|connector\|frame, x, y, w, h, text}` returns `{id}` (editor and up) |
+| PATCH | `/api/boards/{board_id}/objects/{id}` | Updates any fields (editor and up) |
+| DELETE | `/api/boards/{board_id}/objects/{id}` | Also removes attached connectors (editor and up) |
+
+Send `Authorization: Bearer <token>`. All writes go into the same live CRDT document browsers are connected to, so open boards update instantly.
+
+To open a board in a browser as one of those users: `https://<host>/#/b/<board_id>?token=<token>` (the path form `https://<host>/b/<board_id>?token=<token>` also works). Connectors accept `from` and `to` object ids.
+
+## Other API endpoints
+
+Auth: `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`.
+Workspaces: `GET/POST /api/workspaces`, `GET/POST /api/workspaces/:id/members`, `GET /api/workspaces/:id/boards`.
+Boards: `POST /api/boards`, `GET/PATCH/DELETE /api/boards/:id`, `GET/POST /api/boards/:id/members`, `DELETE /api/boards/:id/members/:userId`, `GET/POST /api/boards/:id/share-links`, `DELETE /api/boards/:id/share-links/:token`, `POST /api/share/:token/join`.
+Comments: `GET/POST /api/boards/:id/comments`, `PATCH/DELETE /api/boards/:id/comments/:cid`; `GET /api/notifications`, `POST /api/notifications/read`.
+History: `GET/POST /api/boards/:id/versions`, `GET /api/boards/:id/versions/:vid/objects`, `POST /api/boards/:id/versions/:vid/restore`.
+AI: `POST /api/boards/:id/ai/{cluster|diagram|summary|critique}` returns `{job_id}`; `GET /api/ai/jobs/:job_id`; `GET /api/boards/:id/ai/jobs`; `GET /api/boards/:id/actions`; `POST /api/boards/:id/actions/:actionId/revert`.
+
+## Tests
+
+```bash
+npm test                        # unit + integration (integration needs DATABASE_URL and REDIS_URL)
+EVAL_HOOKS=1 npm start &        # then, against the running stack:
+npx playwright test             # 6 browsers at once, offline merge, AI undo, 2,000 objects (set CHROME_PATH to use a local Chrome)
+node tests/load/eval-load.js 1000 50   # 1,000 concurrent REST writes from several users (MIRRO_URL to target a deployment)
+```
+
+| Suite | What it proves |
+|---|---|
+| `tests/unit/crdt.test.js` | Field-level merges, same-field convergence, character-level text merge, offline creates, delete vs. edit, AI apply/revert (including keeping later human edits), restore as an undoable forward diff. |
+| `tests/integration/stack.test.js` | Real Postgres and Redis with **two sync instances**: role matrix, 120 concurrent REST writes visible on both instances, read-only sockets can't write, snapshot compaction and reload, version restore and undo, mentions and reply notifications, async AI jobs, share links. |
+| `tests/e2e/realtime.spec.mjs` | Six real browsers plus 40 REST writers editing one board with no lost edits, concurrent moves and patches, offline edits merging on reconnect, a viewer forging raw CRDT updates, Ctrl+Z on an AI result propagating to other browsers, and a 2,000-object board loading in under 2 s with smooth frames. |
+
+CI runs all three suites on every push (`.github/workflows/ci.yml`).
+
+## Keyboard shortcuts
+
+V select · H pan (or hold Space, or right/middle drag) · S sticky · R rectangle · O ellipse · T text · C connector · F frame · double-click to add or edit · Enter edit · Delete remove · Ctrl+Z undo · Ctrl+Shift+Z / Ctrl+Y redo · Ctrl+C / Ctrl+V / Ctrl+D copy, paste, duplicate · arrows nudge · Ctrl+wheel or pinch zoom · Shift+1 fit.
+
+## Repository layout
+
+```
+apps/api       REST API, auth, permissions, comments, versions, AI queue, static web, /sync proxy
+apps/sync      realtime CRDT server, persistence, Redis fan-out
+apps/worker    AI facilitator worker
+apps/web       React + Canvas client
+packages/shared  document model, undoable actions, roles, layout (used everywhere)
+db/schema.sql  database schema
+tests/         unit, integration, e2e, load
+```

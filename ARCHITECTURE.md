@@ -1,0 +1,110 @@
+# Mirro architecture
+
+```
+             browsers (React + Canvas 2D, Yjs doc, IndexedDB cache)
+                 │  HTTPS /api/*            │  WebSocket /sync/:boardId
+                 ▼                          ▼
+          ┌──────────────┐  proxy /sync ┌──────────────┐   Redis pub/sub   ┌──────────────┐
+          │     api      │─────────────▶│   sync-a     │◀────────────────▶│   sync-b     │
+          │ auth, roles, │  internal    │ live Y.Docs, │  channel per board│ (same code)  │
+          │ comments,    │─────HTTP────▶│ persistence  │                   │              │
+          │ versions, AI │              └──────┬───────┘                   └──────┬───────┘
+          │ job queue    │                     │ snapshot + update log            │
+          └──────┬───────┘                     ▼                                  ▼
+                 │                    ┌────────────────────────────────────────────────┐
+                 └───────────────────▶│                   Postgres                      │
+                                      │ users, workspaces, boards, members, share links │
+                 ┌───────────────────▶│ board_snapshots, board_updates, board_versions  │
+                 │  LISTEN/NOTIFY     │ comments, notifications, ai_jobs                │
+          ┌──────┴───────┐            └────────────────────────────────────────────────┘
+          │    worker    │──internal HTTP──▶ sync (applies AI results as one tracked edit)
+          │ Claude API   │
+          └──────────────┘
+```
+
+| Service | Code | Responsibility |
+|---|---|---|
+| web | `apps/web` | React chrome + an imperative Canvas 2D renderer (`board/controller.js`, `board/render.js`). Holds a Yjs replica of the board, synced over `y-websocket`, cached in IndexedDB. |
+| api | `apps/api` | Express. Email/password auth (bcrypt + JWT), workspaces, boards, roles, share links, comments/mentions/notifications, version history, AI job queueing, the public object REST contract and the eval hooks. Serves the built web app and proxies `/sync` WebSockets so everything is one origin. |
+| sync | `apps/sync` | Holds live `Y.Doc`s in memory, speaks the y-websocket protocol, enforces read-only roles on the socket, persists updates, compacts snapshots, fans out over Redis, and exposes an internal HTTP API so REST and AI edits go through the same CRDT. |
+| worker | `apps/worker` | Claims `ai_jobs` with `FOR UPDATE SKIP LOCKED`, calls Claude (structured JSON output) or a deterministic fallback, lays the result out and applies it through sync. |
+| shared | `packages/shared` | The document model, tracked/undoable server actions, role logic and layout code, used by all of the above (and unit-tested on its own). |
+
+## Document model
+
+One `Y.Doc` per board:
+
+- `objects: Y.Map<id, Y.Map>`: one nested map per object. Each field (`x`, `y`, `w`, `h`, `fill`, `from`, `to`, `z`, ...) is its own entry; `text` is a `Y.Text`.
+- `actions: Y.Map<id, record>`: a log of server-side edits (AI results, version restores) together with their inverse.
+
+Connectors reference shapes by id (`from` / `to`) and are drawn edge-to-edge, so moving a shape moves its arrows without touching the connector. Deleting a shape also deletes its connectors in the same transaction.
+
+## How the CRDT resolves a conflict
+
+Yjs gives every insert a unique id `(clientID, clock)` and orders concurrent operations deterministically, so all replicas converge without a server deciding who wins.
+
+- **Different fields of one object** (I move a note while you recolour it): they are different keys of the object's `Y.Map`, so both edits survive. This is why an object is a nested map rather than one JSON value: a JSON blob would make the whole object last-writer-wins.
+- **The same field at the same time** (we both drag the same note): a `Y.Map` key is a register. Concurrent writes are ordered by Yjs's deterministic rule (it compares the writers' client ids), so every replica picks the same value. One drag wins; nothing is half-applied.
+- **Text**: `Y.Text` is a sequence CRDT. Two people typing in the same sticky merge character by character (`hello brave world!` from `hello brave world` + `hello world!`). The editor writes a minimal diff (`setYText`) instead of replacing the whole string, so concurrent typing elsewhere in the note is kept.
+- **Delete vs. edit**: deleting an object removes its key from `objects`; a concurrent edit to the deleted object's inner map has nothing left to show, so delete wins everywhere.
+- **Offline**: edits made offline are ordinary Yjs updates kept in IndexedDB. On reconnect y-websocket exchanges state vectors (sync step 1/2) and each side sends exactly what the other is missing. Nothing needs replaying or rebasing.
+
+Covered by `tests/unit/crdt.test.js` and the browser tests in `tests/e2e/realtime.spec.mjs`.
+
+## How snapshots and updates are stored
+
+Two tables per board, in `db/schema.sql`:
+
+- `board_updates(id bigserial, board_id, data bytea)`: append-only log of binary Yjs updates. The sync server batches what arrives within 40 ms into one merged row (`Persistence.append/flush`).
+- `board_snapshots(board_id, data bytea)`: one compacted document state.
+
+**Load** = the snapshot plus every log row, merged with `Y.mergeUpdates`. Updates are idempotent and commutative, so order and overlap don't matter.
+
+**Compaction** (`Persistence.compact`) runs once a board has more than `COMPACT_EVERY` (default 300) log rows, and whenever an idle room is unloaded. Inside one transaction it:
+1. takes `pg_try_advisory_xact_lock(hashtext(board_id))`, so two sync instances never compact the same board at once;
+2. reads the snapshot and the log rows, loads them into a fresh `Y.Doc` and re-encodes it, which drops garbage-collected history (smaller than a plain merge);
+3. upserts the snapshot and deletes **only the row ids it read**. A row committed concurrently, even with a lower sequence id, is never lost; it is simply folded in next time.
+4. writes an automatic entry into `board_versions` if the last autosave is older than `AUTO_VERSION_MS` (5 minutes).
+
+This keeps loads to one snapshot plus a short tail, which is why a 2,000-object board reaches a fresh browser in about 0.3 s (`tests/e2e`, "2,000 object board").
+
+**Version history** stores full encoded states in `board_versions` (autosaves, named saves, and a "Before restore" copy taken before every restore). **Restore** does not rewind the CRDT, which would break every connected replica. Instead `diffToTarget` computes the forward change (create, update, delete) that turns the live board into the old one, and applies it as one tracked action. Everyone receives it as a normal edit, and it can be undone like an AI result.
+
+## How the AI edit stays undoable for everyone
+
+1. `POST /api/boards/:id/ai/{cluster|diagram|summary|critique}` inserts an `ai_jobs` row and `NOTIFY`s the worker. The client polls the job for status and progress.
+2. The worker reads the board, calls Claude with a JSON schema (`apps/worker/src/ai.js`), turns the answer into a change set with the pure layout functions in `packages/shared/src/layout.js`, and sends it to sync.
+3. Sync applies it with `applyTrackedChange` as **one Yjs transaction**, and records in the shared `actions` map: the ids it created, the full contents of anything it deleted, and the `before`/`after` of every field it changed. Because that record is part of the document, every replica has it, so the undo information is synced too.
+4. Undo is `revertAction`: delete what was created, recreate what was deleted, and put back each field **only if it still holds the AI's value**. If a person moved a note after clustering, their move is kept. The revert is itself an ordinary CRDT edit, so it syncs to everyone.
+   - In the AI panel, any editor can click "Undo for everyone" on any AI action.
+   - For the person who asked, **Ctrl+Z** undoes it in order with their own edits: the client keeps a timeline of AI actions it requested; when that action is newer than the top of the local `Y.UndoManager` stack, Ctrl+Z runs the revert as a local transaction and moves that stack item onto the redo stack, so **Ctrl+Shift+Z re-applies the AI result**.
+
+Per-user undo in general is `Y.UndoManager` with `trackedOrigins = {LOCAL}`: it only ever reverts edits made in this browser, never anybody else's.
+
+## Permissions
+
+Roles: `owner > editor > commenter > viewer`. A user's role on a board is the stronger of their board membership and their workspace membership (`resolveRole`).
+
+- **HTTP**: every board route declares the minimum role (`requireBoardRole`). Non-members get 404 rather than 403, so board ids can't be probed.
+- **WebSocket**: the sync server checks the JWT and role on upgrade. For viewers and commenters it drops every sync message except step 1 (a read request), so a modified client still can't write (tested by sending raw Yjs updates from a viewer browser). Changing someone's role closes their sockets (`/internal/.../kick`), and they reconnect with the new rights.
+- **Share links** carry a role (editor, commenter, viewer), can be revoked, and never downgrade an existing member.
+
+## Scaling realtime across instances (bonus)
+
+Every sync instance subscribes to `mirro:board:<id>` while it holds that board. Updates from its own clients are persisted by that instance and published; updates from Redis are applied with origin `redis` and are not re-persisted or re-published. When an instance loads a board it subscribes first, then reads Postgres, then publishes its state vector so peers send anything not yet persisted. Awareness (cursors, names, selections) is fanned out the same way.
+
+Browsers can land on any instance (the api's `/sync` proxy round-robins). Internal REST and AI calls for a board go to a consistent-hash "home" instance (`syncOrder`), so a REST `POST` followed by a `GET` always reads its own write. `tests/integration/stack.test.js` runs two sync instances and checks REST writes and WebSocket clients converge across both.
+
+## Performance at 2,000 objects
+
+- One snapshot read per load; the client also opens from IndexedDB instantly on repeat visits.
+- The client keeps a plain-object cache updated only for the object ids touched by each Yjs event (`observeDeep`), not by re-reading the whole doc.
+- The renderer culls to the viewport, caches wrapped text per object, and below 22 % zoom draws text as grey bars. Measured: about 5 to 9 ms per frame with all 2,000 objects on screen in headless Chrome.
+- Drags write at most once per animation frame, and `UndoManager.captureTimeout` merges a drag into one undo step.
+
+## Security notes
+
+- Passwords hashed with bcrypt; JWT secret and internal service token come from env.
+- The sync internal API requires `x-internal-token` and should only be reachable on the private network.
+- Object fields are whitelisted and type-checked (`sanitizeFields`). Board text sent to the model is wrapped as data, and structured outputs constrain the response shape.
+- Eval hooks are off unless `EVAL_HOOKS=1`.

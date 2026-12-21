@@ -1,0 +1,25 @@
+{
+  "name": "mirro",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "start": "node scripts/start-all.js",
+    "build": "npm run build -w apps/web",
+    "dev:web": "npm run dev -w apps/web",
+    "migrate": "node apps/api/src/migrate.js",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "test:load": "node tests/load/eval-load.js"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.49.1",
+    "vitest": "^3.2.4"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

@@ -1,0 +1,182 @@
+// Integration tests against real Postgres + Redis, with TWO sync instances
+// (to prove cross-instance fan-out), the API and the AI worker, all in-process.
+// Requires DATABASE_URL and REDIS_URL (skipped otherwise).
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import * as Y from 'yjs';
+import WebSocket from 'ws';
+import { WebsocketProvider } from 'y-websocket';
+import { listObjects } from '@mirro/shared';
+
+const enabled = Boolean(process.env.DATABASE_URL && process.env.REDIS_URL);
+const d = enabled ? describe : describe.skip;
+
+let syncA, syncB, api, worker, base, s;
+const providers = [];
+
+async function http(method, path, token, body) {
+  const res = await fetch(base + path, {
+    method,
+    headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return { status: res.status, body: await res.json().catch(() => null) };
+}
+
+function connect(port, boardId, token) {
+  const doc = new Y.Doc();
+  const p = new WebsocketProvider(`ws://127.0.0.1:${port}/sync`, boardId, doc, { WebSocketPolyfill: WebSocket, params: { token }, disableBc: true });
+  providers.push(p);
+  return new Promise((resolve) => p.once('sync', () => resolve({ doc, p })));
+}
+
+const until = async (fn, ms = 8000) => {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    if (await fn()) return true;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error('timed out');
+};
+
+d('Mirro stack', () => {
+  beforeAll(async () => {
+    process.env.EVAL_HOOKS = '1';
+    process.env.IDLE_UNLOAD_MS = '1500';
+    process.env.COMPACT_EVERY = '20';
+    const quiet = { info: () => {}, warn: () => {}, error: console.error };
+    const { startSync } = await import('../../apps/sync/src/index.js');
+    syncA = await startSync({ port: 0, log: quiet });
+    syncB = await startSync({ port: 0, log: quiet });
+    process.env.SYNC_INTERNAL_URLS = `http://127.0.0.1:${syncA.port},http://127.0.0.1:${syncB.port}`;
+    process.env.PROXY_SYNC = '0';
+    const { startApi } = await import('../../apps/api/src/index.js');
+    api = await startApi({ port: 0, log: quiet });
+    base = `http://127.0.0.1:${api.port}`;
+    const { startWorker } = await import('../../apps/worker/src/index.js');
+    process.env.AI_DISABLE = '1';
+    worker = await startWorker({ log: quiet });
+    s = (await http('POST', '/api/eval/session')).body;
+  });
+
+  afterAll(async () => {
+    providers.forEach((p) => p.destroy());
+    await worker?.close();
+    await api?.close();
+    await syncA?.close();
+    await syncB?.close();
+  });
+
+  it('eval session returns the documented shape', () => {
+    expect(Object.keys(s).sort()).toEqual(['board_id', 'commenter_token', 'editor_token', 'owner_token', 'viewer_token']);
+  });
+
+  it('enforces roles on the server', async () => {
+    const B = `/api/boards/${s.board_id}`;
+    expect((await http('GET', `${B}/objects`)).status).toBe(401);
+    expect((await http('GET', `${B}/objects`, s.viewer_token)).status).toBe(200);
+    for (const t of [s.viewer_token, s.commenter_token]) expect((await http('POST', `${B}/objects`, t, { type: 'sticky' })).status).toBe(403);
+    expect((await http('POST', `${B}/comments`, s.viewer_token, { body: 'hi' })).status).toBe(403);
+    expect((await http('POST', `${B}/comments`, s.commenter_token, { body: 'hi' })).status).toBe(201);
+    expect((await http('POST', `${B}/share-links`, s.editor_token, { role: 'viewer' })).status).toBe(403);
+    expect((await http('POST', `${B}/share-links`, s.owner_token, { role: 'viewer' })).status).toBe(201);
+    expect((await http('POST', `${B}/objects`, s.editor_token, { type: 'nope' })).status).toBe(400);
+    const outsider = (await http('POST', '/api/auth/register', null, { email: `x${Date.now()}@t.io`, password: 'secret1', name: 'Outsider' })).body.token;
+    expect((await http('GET', `${B}/objects`, outsider)).status).toBe(404);
+  });
+
+  it('REST writes from many users across two sync instances all land, and live clients on both instances see them', async () => {
+    const onA = await connect(syncA.port, s.board_id, s.viewer_token);
+    const onB = await connect(syncB.port, s.board_id, s.editor_token);
+    const before = (await http('GET', `/api/boards/${s.board_id}/objects`, s.viewer_token)).body.objects.length;
+    const tokens = [s.owner_token, s.editor_token];
+    const N = 120;
+    const res = await Promise.all(Array.from({ length: N }, (_, i) =>
+      http('POST', `/api/boards/${s.board_id}/objects`, tokens[i % 2], { type: 'sticky', x: i, y: i, w: 100, h: 100, text: `n${i}` })));
+    expect(res.every((r) => r.status === 201 && r.body.id)).toBe(true);
+    await until(() => listObjects(onA.doc).length === before + N && listObjects(onB.doc).length === before + N);
+    // PATCH goes through the same CRDT
+    const id = res[0].body.id;
+    expect((await http('PATCH', `/api/boards/${s.board_id}/objects/${id}`, s.editor_token, { text: 'patched', x: 999 })).status).toBe(200);
+    await until(() => onA.doc.getMap('objects').get(id)?.get('x') === 999);
+    expect(onA.doc.getMap('objects').get(id).get('text').toString()).toBe('patched');
+  });
+
+  it('read-only websocket clients cannot write', async () => {
+    const viewer = await connect(syncA.port, s.board_id, s.viewer_token);
+    const n = (await http('GET', `/api/boards/${s.board_id}/objects`, s.owner_token)).body.objects.length;
+    viewer.doc.getMap('objects').set('hack', new Y.Map());
+    await new Promise((r) => setTimeout(r, 500));
+    expect((await http('GET', `/api/boards/${s.board_id}/objects`, s.owner_token)).body.objects.length).toBe(n);
+  });
+
+  it('persists: snapshot + update log reloads to the same state after compaction and restart of the room', async () => {
+    const live = (await http('GET', `/api/boards/${s.board_id}/objects`, s.owner_token)).body.objects;
+    providers.splice(0).forEach((p) => p.destroy());
+    await http('POST', `/api/boards/${s.board_id}/versions`, s.owner_token, { label: 'checkpoint' });
+    // force both instances to unload the room, then load fresh from Postgres
+    await until(() => !syncA.rooms.rooms.has(s.board_id) && !syncB.rooms.rooms.has(s.board_id), 10000);
+    const { rows } = await api.pool.query('SELECT count(*)::int AS n FROM board_updates WHERE board_id = $1', [s.board_id]);
+    expect(rows[0].n).toBe(0); // everything folded into the snapshot
+    const reloaded = (await http('GET', `/api/boards/${s.board_id}/objects`, s.owner_token)).body.objects;
+    const key = (a) => JSON.stringify(a.sort((x, y) => x.id.localeCompare(y.id)));
+    expect(key(reloaded)).toBe(key(live));
+  });
+
+  it('restores a version and can undo the restore', async () => {
+    const B = `/api/boards/${s.board_id}`;
+    const v = (await http('POST', `${B}/versions`, s.editor_token, { label: 'before cleanup' })).body;
+    const objs = (await http('GET', `${B}/objects`, s.owner_token)).body.objects;
+    await Promise.all(objs.slice(0, 10).map((o) => http('DELETE', `${B}/objects/${o.id}`, s.editor_token)));
+    expect((await http('GET', `${B}/objects`, s.owner_token)).body.objects.length).toBe(objs.length - 10);
+    const r = (await http('POST', `${B}/versions/${v.id}/restore`, s.editor_token)).body;
+    expect(r.changes.create).toBe(10);
+    expect((await http('GET', `${B}/objects`, s.owner_token)).body.objects.length).toBe(objs.length);
+    expect((await http('POST', `${B}/actions/${r.actionId}/revert`, s.editor_token)).status).toBe(200);
+    expect((await http('GET', `${B}/objects`, s.owner_token)).body.objects.length).toBe(objs.length - 10);
+    const versions = (await http('GET', `${B}/versions`, s.viewer_token)).body.versions;
+    expect(versions.some((x) => x.kind === 'pre-restore')).toBe(true);
+  });
+
+  it('comments with @mentions notify the mentioned member', async () => {
+    const B = `/api/boards/${s.board_id}`;
+    const members = (await http('GET', `${B}/members`, s.owner_token)).body.members;
+    const editor = members.find((m) => m.role === 'editor');
+    const obj = (await http('GET', `${B}/objects`, s.owner_token)).body.objects[0];
+    const c = await http('POST', `${B}/comments`, s.commenter_token, { object_id: obj.id, body: `@${editor.handle} can you check this?` });
+    expect(c.status).toBe(201);
+    const n = (await http('GET', '/api/notifications', s.editor_token)).body;
+    expect(n.notifications.some((x) => x.kind === 'mention' && x.comment_id === c.body.comment.id)).toBe(true);
+    await http('POST', `${B}/comments`, s.editor_token, { parent_id: c.body.comment.id, body: 'on it' });
+    const n2 = (await http('GET', '/api/notifications', s.commenter_token)).body;
+    expect(n2.notifications.some((x) => x.kind === 'reply')).toBe(true);
+  });
+
+  it('AI jobs run async with progress and land as one undoable edit', async () => {
+    const B = `/api/boards/${s.board_id}`;
+    const before = (await http('GET', `${B}/objects`, s.owner_token)).body.objects.length;
+    const j = await http('POST', `${B}/ai/diagram`, s.editor_token, { prompt: 'architecture of a chat app', x: 5000, y: 0 });
+    expect(j.status).toBe(202);
+    let job;
+    await until(async () => (job = (await http('GET', `/api/ai/jobs/${j.body.job_id}`, s.editor_token)).body).status === 'done', 15000);
+    expect(job.progress).toBe(100);
+    const after = (await http('GET', `${B}/objects`, s.owner_token)).body.objects;
+    expect(after.length).toBeGreaterThan(before + 5);
+    expect(after.filter((o) => o.type === 'connector').every((c) => after.some((o) => o.id === c.from))).toBe(true);
+    await http('POST', `${B}/actions/${job.result.actionId}/revert`, s.owner_token);
+    expect((await http('GET', `${B}/objects`, s.owner_token)).body.objects.length).toBe(before);
+    // viewers may not run edit-producing AI jobs
+    expect((await http('POST', `${B}/ai/summary`, s.viewer_token, {})).status).toBe(403);
+  });
+
+  it('share links grant their role and never downgrade', async () => {
+    const link = (await http('POST', `/api/boards/${s.board_id}/share-links`, s.owner_token, { role: 'commenter' })).body;
+    const u = (await http('POST', '/api/auth/register', null, { email: `y${Date.now()}@t.io`, password: 'secret1', name: 'Guest' })).body.token;
+    expect((await http('POST', `/api/share/${link.token}/join`, u)).status).toBe(200);
+    expect((await http('GET', `/api/boards/${s.board_id}`, u)).body.role).toBe('commenter');
+    const viewLink = (await http('POST', `/api/boards/${s.board_id}/share-links`, s.owner_token, { role: 'viewer' })).body;
+    await http('POST', `/api/share/${viewLink.token}/join`, u);
+    expect((await http('GET', `/api/boards/${s.board_id}`, u)).body.role).toBe('commenter');
+    await http('DELETE', `/api/boards/${s.board_id}/share-links/${link.token}`, s.owner_token);
+    expect((await http('POST', `/api/share/${link.token}/join`, u)).status).toBe(404);
+  });
+});

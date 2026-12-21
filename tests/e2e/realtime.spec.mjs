@@ -1,0 +1,159 @@
+// End-to-end: several real browsers editing one board at once, plus REST writes,
+// offline edits, AI undo and a 2,000-object load. Run against a live stack:
+//   EVAL_HOOKS=1 npm start  &&  CHROME_PATH=/path/to/chrome npx playwright test
+import { test, expect } from '@playwright/test';
+
+async function evalSession(request) {
+  const r = await request.post('/api/eval/session');
+  expect(r.status()).toBe(201);
+  return r.json();
+}
+
+async function openBoard(browser, s, role) {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  await page.goto(`/#/b/${s.board_id}?token=${s[`${role}_token`]}`);
+  await page.waitForFunction(() => window.mirro?.store?.synced);
+  return { ctx, page };
+}
+
+const count = (page) => page.evaluate(() => window.mirro.store.cache.size);
+const texts = (page) => page.evaluate(() => [...window.mirro.store.cache.values()].map((o) => o.text).sort());
+
+test('6 browsers + REST editing concurrently converge with no lost edits', async ({ browser, request }) => {
+  const s = await evalSession(request);
+  const clients = [];
+  for (let i = 0; i < 6; i++) clients.push(await openBoard(browser, s, i % 2 ? 'editor' : 'owner'));
+  const PER = 15;
+  // every browser creates notes through the UI while REST clients hammer the API
+  // zoom out so each browser gets its own strip of empty canvas (sticky = 40px)
+  for (const { page } of clients) await page.evaluate(() => { const c = window.mirro.ctl; c.cam = { x: 0, y: 0, zoom: 0.2 }; c.camChanged(); });
+  const ui = clients.map(({ page }, i) => (async () => {
+    for (let k = 0; k < PER; k++) {
+      await page.mouse.dblclick(120 + k * 50, 220 + i * 60);
+      await page.keyboard.type(`b${i}-${k}`);
+      await page.keyboard.press('Escape');
+    }
+  })());
+  const rest = Array.from({ length: 40 }, (_, k) => request.post(`/api/boards/${s.board_id}/objects`, {
+    headers: { authorization: `Bearer ${k % 2 ? s.editor_token : s.owner_token}` },
+    data: { type: 'sticky', x: 2000 + k * 10, y: 0, w: 100, h: 100, text: `rest-${k}` },
+  }));
+  await Promise.all([...ui, ...rest]);
+  const expected = 6 * PER + 40;
+  for (const { page } of clients) await expect.poll(() => count(page), { timeout: 15000 }).toBe(expected);
+  const api = await (await request.get(`/api/boards/${s.board_id}/objects`, { headers: { authorization: `Bearer ${s.viewer_token}` } })).json();
+  expect(api.objects.length).toBe(expected);
+  const ref = await texts(clients[0].page);
+  for (const { page } of clients) expect(await texts(page)).toEqual(ref);
+  expect(ref.filter((t) => t.startsWith('b')).length).toBe(6 * PER);
+  for (const c of clients) await c.ctx.close();
+});
+
+test('concurrent moves of the same object and REST patches converge', async ({ browser, request }) => {
+  const s = await evalSession(request);
+  const { id } = await (await request.post(`/api/boards/${s.board_id}/objects`, {
+    headers: { authorization: `Bearer ${s.owner_token}` }, data: { type: 'rect', x: 0, y: 0, w: 100, h: 100, text: 'shared' },
+  })).json();
+  const a = await openBoard(browser, s, 'owner');
+  const b = await openBoard(browser, s, 'editor');
+  await Promise.all([
+    a.page.evaluate((oid) => { for (let i = 0; i < 50; i++) window.mirro.store.update(oid, { x: i }); }, id),
+    b.page.evaluate((oid) => { for (let i = 0; i < 50; i++) window.mirro.store.update(oid, { y: i * 2 }); }, id),
+    request.patch(`/api/boards/${s.board_id}/objects/${id}`, { headers: { authorization: `Bearer ${s.editor_token}` }, data: { text: 'patched', fill: '#ff0000' } }),
+  ]);
+  const read = (p) => p.evaluate((oid) => window.mirro.store.get(oid), id);
+  await expect.poll(async () => JSON.stringify(await read(a.page)), { timeout: 10000 }).toBe(JSON.stringify(await read(b.page)));
+  const o = await read(a.page);
+  // different fields never clobber each other
+  expect([o.x, o.y, o.text, o.fill]).toEqual([49, 98, 'patched', '#ff0000']);
+  await a.ctx.close(); await b.ctx.close();
+});
+
+test('offline edits are kept and merge on reconnect', async ({ browser, request }) => {
+  const s = await evalSession(request);
+  const a = await openBoard(browser, s, 'owner');
+  const b = await openBoard(browser, s, 'editor');
+  await a.ctx.setOffline(true);
+  await a.page.evaluate(() => window.mirro.store.provider.disconnect());
+  await a.page.evaluate(() => { for (let i = 0; i < 5; i++) window.mirro.store.create({ type: 'sticky', x: i * 220, y: 0, text: `offline-${i}` }); });
+  await b.page.evaluate(() => { for (let i = 0; i < 5; i++) window.mirro.store.create({ type: 'sticky', x: i * 220, y: 300, text: `online-${i}` }); });
+  await a.page.waitForTimeout(500);
+  expect(await count(a.page)).toBe(5);
+  await a.ctx.setOffline(false);
+  await a.page.evaluate(() => window.mirro.store.provider.connect());
+  await expect.poll(() => count(a.page), { timeout: 15000 }).toBe(10);
+  await expect.poll(() => count(b.page), { timeout: 15000 }).toBe(10);
+  await a.ctx.close(); await b.ctx.close();
+});
+
+test('viewer cannot change the board even by sending raw CRDT updates', async ({ browser, request }) => {
+  const s = await evalSession(request);
+  const v = await openBoard(browser, s, 'viewer');
+  const o = await openBoard(browser, s, 'owner');
+  // bypass the read-only UI and write to the doc directly
+  await v.page.evaluate(() => { window.mirro.store.readOnly = false; window.mirro.store.create({ type: 'sticky', text: 'sneaky' }); });
+  await o.page.evaluate(() => window.mirro.store.create({ type: 'sticky', text: 'legit' }));
+  await o.page.waitForTimeout(1500);
+  expect(await texts(o.page)).toEqual(['legit']);
+  const r = await request.post(`/api/boards/${s.board_id}/objects`, { headers: { authorization: `Bearer ${s.viewer_token}` }, data: { type: 'sticky' } });
+  expect(r.status()).toBe(403);
+  await v.ctx.close(); await o.ctx.close();
+});
+
+test('AI result syncs to everyone and Ctrl+Z undoes it for everyone', async ({ browser, request }) => {
+  const s = await evalSession(request);
+  const H = { authorization: `Bearer ${s.editor_token}` };
+  const a = await openBoard(browser, s, 'editor');
+  const b = await openBoard(browser, s, 'owner');
+  const r = await a.page.evaluate(async ({ bid }) => {
+    const res = await fetch(`/api/boards/${bid}/ai/diagram`, { method: 'POST', headers: { authorization: `Bearer ${localStorage.getItem('mirro.token')}`, 'content-type': 'application/json' }, body: JSON.stringify({ prompt: 'architecture of a URL shortener', x: 0, y: 0 }) });
+    return res.json();
+  }, { bid: s.board_id });
+  let job;
+  await expect.poll(async () => { job = await (await request.get(`/api/ai/jobs/${r.job_id}`, { headers: H })).json(); return job.status; }, { timeout: 60000 }).toBe('done');
+  await expect.poll(() => count(b.page), { timeout: 10000 }).toBeGreaterThan(5);
+  const n = await count(b.page);
+  await a.page.locator('canvas').click({ position: { x: 5, y: 5 } });
+  await a.page.keyboard.press('Control+z');
+  await expect.poll(() => count(b.page), { timeout: 10000 }).toBe(0);
+  await a.page.keyboard.press('Control+Shift+z');
+  await expect.poll(() => count(b.page), { timeout: 10000 }).toBe(n);
+  await a.ctx.close(); await b.ctx.close();
+});
+
+test('a 2,000 object board loads in under 2 seconds', async ({ browser, request }) => {
+  const s = await evalSession(request);
+  const seed = await openBoard(browser, s, 'owner');
+  await seed.page.evaluate(() => {
+    const items = [];
+    for (let i = 0; i < 2000; i++) items.push({ type: i % 7 ? 'sticky' : 'rect', x: (i % 50) * 230, y: Math.floor(i / 50) * 230, w: 200, h: 200, text: `Note number ${i}` });
+    window.mirro.store.insert(items);
+  });
+  await expect.poll(async () => (await (await request.get(`/api/boards/${s.board_id}/objects`, { headers: { authorization: `Bearer ${s.viewer_token}` } })).json()).objects.length, { timeout: 15000 }).toBe(2000);
+  await seed.ctx.close();
+  // fresh browser, no IndexedDB cache: measure until all 2,000 objects are rendered
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  const t0 = Date.now();
+  await page.goto(`/#/b/${s.board_id}?token=${s.viewer_token}`);
+  await page.waitForFunction(() => window.mirro?.store?.cache.size === 2000, null, { timeout: 10000 });
+  await page.waitForFunction(() => window.mirro.ctl.stats.drawn > 0);
+  const ms = Date.now() - t0;
+  console.log(`2,000-object board ready in ${ms} ms`);
+  expect(ms).toBeLessThan(2000);
+  // panning: average frame time at full zoom-out must stay well under 16 ms
+  const frame = await page.evaluate(async () => {
+    const ctl = window.mirro.ctl;
+    ctl.zoomToFit();
+    const times = [];
+    for (let i = 0; i < 60; i++) {
+      ctl.cam.x += 10; ctl.dirty = true;
+      const t = performance.now(); ctl.render(); times.push(performance.now() - t);
+    }
+    return times.reduce((a, b) => a + b) / times.length;
+  });
+  console.log(`avg frame ${frame.toFixed(2)} ms at 2,000 objects`);
+  expect(frame).toBeLessThan(16);
+  await ctx.close();
+});
