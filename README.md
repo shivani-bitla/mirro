@@ -92,3 +92,7 @@ packages/shared  document model, undoable actions, roles, layout (used everywher
 db/schema.sql  database schema
 tests/         unit, integration, e2e, load
 ```
+
+## License
+
+MIT, see [LICENSE](LICENSE).
