@@ -63,7 +63,8 @@ test('concurrent moves of the same object and REST patches converge', async ({ b
     request.patch(`/api/boards/${s.board_id}/objects/${id}`, { headers: { authorization: `Bearer ${s.editor_token}` }, data: { text: 'patched', fill: '#ff0000' } }),
   ]);
   const read = (p) => p.evaluate((oid) => window.mirro.store.get(oid), id);
-  await expect.poll(async () => JSON.stringify(await read(a.page)), { timeout: 10000 }).toBe(JSON.stringify(await read(b.page)));
+  // both replicas must hold the identical object (compare fresh reads every poll)
+  await expect.poll(async () => JSON.stringify(await read(a.page)) === JSON.stringify(await read(b.page)), { timeout: 10000 }).toBe(true);
   const o = await read(a.page);
   // different fields never clobber each other
   expect([o.x, o.y, o.text, o.fill]).toEqual([49, 98, 'patched', '#ff0000']);

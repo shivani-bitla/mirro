@@ -3,6 +3,8 @@ import { api, auth } from './api.js';
 import Login from './ui/Login.jsx';
 import Home from './ui/Home.jsx';
 import Board from './ui/Board.jsx';
+import Account from './ui/Account.jsx';
+import { ba } from './api.js';
 
 function useHash() {
   const [hash, setHash] = useState(location.hash.slice(1) || '/');
@@ -22,7 +24,18 @@ export default function App() {
   const [checked, setChecked] = useState(false);
 
   const refresh = useCallback(async () => {
-    if (!auth.token) { setUser(null); setChecked(true); return; }
+    if (!auth.token) {
+      // back from an OAuth provider (or a Better Auth cookie still valid): get a Mirro token
+      try {
+        const { token, user } = await api('/auth/token');
+        auth.token = token;
+        setUser(user);
+        if (/^#\/auth\/done/.test(location.hash)) location.hash = sessionStorage.getItem('mirro.returnTo') || '/';
+        sessionStorage.removeItem('mirro.returnTo');
+      } catch { setUser(null); }
+      setChecked(true);
+      return;
+    }
     try {
       const { user } = await api('/auth/me');
       setUser(user);
@@ -46,10 +59,19 @@ export default function App() {
 
   if (!checked) return <div className="center muted">Loading…</div>;
   const share = hash.match(/^\/s\/([A-Za-z0-9_-]+)/);
-  if (!user) return <Login onAuthed={(u) => setUser(u)} note={share ? 'Sign in or create an account to open the shared board.' : null} />;
+  if (!user) {
+    // remember where to go after an OAuth round trip (e.g. a share link)
+    if (!/^\/auth\//.test(hash)) sessionStorage.setItem('mirro.returnTo', hash);
+    const authErr = hash.match(/^\/auth\/error.*[?&]error=([^&]+)/);
+    return <Login onAuthed={(u) => { setUser(u); const back = sessionStorage.getItem('mirro.returnTo'); if (back && back !== hash) go(back); }}
+      note={share ? 'Sign in or create an account to open the shared board.' : null}
+      error={authErr ? `Sign-in failed: ${decodeURIComponent(authErr[1]).replace(/_/g, ' ')}` : null} />;
+  }
   if (share) return <JoinShare token={share[1]} />;
   const b = hash.match(/^\/b\/([A-Za-z0-9_-]+)/);
-  const logout = () => { auth.token = null; setUser(null); go('/'); };
+  const logout = async () => { await ba('/sign-out', {}).catch(() => {}); auth.token = null; setUser(null); go('/'); };
+  if (/^\/account/.test(hash)) return <Account user={user} onLogout={logout} />;
+  if (/^\/auth\//.test(hash)) { go(sessionStorage.getItem('mirro.returnTo') || '/'); return null; }
   if (b) return <Board key={b[1]} boardId={b[1]} user={user} onLogout={logout} />;
   return <Home user={user} onLogout={logout} />;
 }

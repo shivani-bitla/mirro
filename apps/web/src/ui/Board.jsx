@@ -165,6 +165,7 @@ export default function Board({ boardId, user, onLogout }) {
         </div>
         {meta.role === 'owner' && <button className="primary" onClick={() => setShare(true)}>Share</button>}
         <Notifications />
+        <a className="muted small" href="#/account" title="Account and linked sign-ins">{user.name}</a>
         <button onClick={onLogout} title={user.email}>Sign out</button>
       </header>
 

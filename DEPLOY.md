@@ -20,6 +20,7 @@ Project **Settings → Shared Variables**, add:
 | `INTERNAL_TOKEN` | another long random string |
 | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` |
 | `REDIS_URL` | `${{Redis.REDIS_URL}}` |
+| `BETTER_AUTH_SECRET` | another long random string (signs sign-in sessions) |
 
 Then share them with every Mirro service (each service's **Variables → Shared variables**).
 
@@ -51,6 +52,46 @@ ANTHROPIC_API_KEY=sk-ant-...      # optional; without it the AI uses built-in he
 ```
 
 Only the api needs a public URL: **api → Settings → Networking → Generate Domain**. The api serves the web app and proxies `/sync` WebSockets to the sync instances over Railway's private network, so sync stays private.
+
+Then add to the **api**: `BETTER_AUTH_URL=https://<your-api-domain>` (the exact public URL, no trailing slash). Sign-in cookies and OAuth redirects are built from it.
+
+## 3b. Sign-in providers (optional, any subset)
+
+Email and password always work. Each social provider switches on only when **both** its variables are set on the **api** service; its button then appears on the sign-in page and on the Account page ("Link another account").
+
+Every provider needs this redirect (callback) URL, with the provider's name at the end:
+
+```
+https://<your-api-domain>/api/ba/callback/google
+https://<your-api-domain>/api/ba/callback/github
+https://<your-api-domain>/api/ba/callback/facebook
+https://<your-api-domain>/api/ba/callback/microsoft
+```
+
+**Google** → `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
+1. https://console.cloud.google.com → create or pick a project.
+2. **Google Auth Platform / OAuth consent screen**: user type External, app name Mirro, your email; scopes `email`, `profile`, `openid`. Publish the app (otherwise only listed test users can sign in).
+3. **Clients → Create client → Web application**. Authorized JavaScript origin: `https://<your-api-domain>`. Authorized redirect URI: the Google callback above.
+4. Copy the client ID and secret.
+
+**GitHub** → `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`
+1. GitHub → **Settings → Developer settings → OAuth Apps → New OAuth App**.
+2. Homepage URL `https://<your-api-domain>`, Authorization callback URL: the GitHub callback above.
+3. Register, then **Generate a new client secret**. Copy the client ID and secret.
+
+**Facebook** → `FACEBOOK_CLIENT_ID` (the App ID), `FACEBOOK_CLIENT_SECRET` (the App Secret)
+1. https://developers.facebook.com → **My Apps → Create App**, use case "Authenticate and request data from users with Facebook Login".
+2. **Facebook Login → Settings → Valid OAuth Redirect URIs**: the Facebook callback above. Make sure the `email` permission is enabled.
+3. **App settings → Basic**: copy App ID and App Secret; add a privacy policy URL (your repo README works).
+4. Switch the app to **Live** mode, or only people with a role on the app can sign in.
+
+**Microsoft** → `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET` (optional `MICROSOFT_TENANT_ID`, default `common`)
+1. https://portal.azure.com → **Microsoft Entra ID → App registrations → New registration**.
+2. Supported account types: "Accounts in any organizational directory and personal Microsoft accounts". Redirect URI: platform **Web**, the Microsoft callback above.
+3. Copy the **Application (client) ID**.
+4. **Certificates & secrets → New client secret**; pick an expiry after 31 Jan and copy the secret's **Value** (not its ID).
+
+**Linking several accounts to one user.** A signed-in user opens **Account** (their name in the top bar) and clicks "Link Google / GitHub / ...". After the provider's consent screen they come back with that account attached, and can then sign in with any linked account. Signing in for the first time with a provider whose verified email matches an existing, email-verified Mirro user also attaches to that user instead of creating a duplicate.
 
 ## 4. Check it
 

@@ -56,7 +56,7 @@ export default function Home({ user, onLogout }) {
         <div className="logo">Mirro</div>
         <div className="spacer" />
         <Notifications />
-        <span className="muted">{user.name} (@{user.handle})</span>
+        <a className="muted" href="#/account" title="Account and linked sign-ins">{user.name} (@{user.handle})</a>
         <button onClick={onLogout}>Sign out</button>
       </header>
       <div className="home-body">

@@ -4,6 +4,7 @@ An infinite, multiplayer whiteboard for retros, brainstorms and system design se
 
 - **Realtime and offline**: Yjs CRDT over WebSockets, live cursors and selections, IndexedDB offline cache, reconnect and merge.
 - **Canvas**: infinite pan and zoom; sticky notes, rectangles, ellipses, text, connectors and frames; select, multi-select, move, resize, copy/paste, z-order, colours; per-user undo and redo.
+- **Sign-in**: email and password, Google, GitHub, Facebook and Microsoft via Better Auth, with several accounts linkable to one user.
 - **Workspaces and roles**: owner, editor, commenter and viewer, enforced on the server (HTTP and WebSocket); invites and revocable share links.
 - **Persistence and history**: snapshot plus incremental-update storage with compaction, autosaved and named versions, restore (itself undoable).
 - **Comments**: threads on objects or the board, @mentions, reply and mention notifications, resolve and reopen.
@@ -52,7 +53,7 @@ To open a board in a browser as one of those users: `https://<host>/#/b/<board_i
 
 ## Other API endpoints
 
-Auth: `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`.
+Auth: Better Auth is mounted at `/api/ba/*` (sign-up/sign-in/email, sign-in/social, link-social, list-accounts, unlink-account, sign-out). `GET /api/auth/token` exchanges its session cookie for a Mirro bearer token; `GET /api/auth/providers` lists enabled providers; `POST /api/auth/register` and `POST /api/auth/login` are JSON shortcuts that return a token directly; `GET /api/auth/me`.
 Workspaces: `GET/POST /api/workspaces`, `GET/POST /api/workspaces/:id/members`, `GET /api/workspaces/:id/boards`.
 Boards: `POST /api/boards`, `GET/PATCH/DELETE /api/boards/:id`, `GET/POST /api/boards/:id/members`, `DELETE /api/boards/:id/members/:userId`, `GET/POST /api/boards/:id/share-links`, `DELETE /api/boards/:id/share-links/:token`, `POST /api/share/:token/join`.
 Comments: `GET/POST /api/boards/:id/comments`, `PATCH/DELETE /api/boards/:id/comments/:cid`; `GET /api/notifications`, `POST /api/notifications/read`.

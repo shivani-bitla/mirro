@@ -10,7 +10,9 @@ import pg from 'pg';
 import httpProxy from 'http-proxy';
 import { migrate, poolConfig } from '@mirro/shared/node';
 import { authMiddleware, HttpError } from './lib.js';
-import authRoutes from './routes/auth.js';
+import { toNodeHandler } from 'better-auth/node';
+import authRoutes, { ensureMirroUser } from './routes/auth.js';
+import { createAuth } from './betterAuth.js';
 import boardRoutes from './routes/boards.js';
 import contentRoutes from './routes/content.js';
 import evalRoutes from './routes/eval.js';
@@ -20,9 +22,12 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 export async function startApi({ port = Number(process.env.API_PORT || process.env.PORT || 4000), log = console } = {}) {
   const pool = new pg.Pool(poolConfig());
   if (process.env.SKIP_MIGRATE !== '1') await migrate(pool);
+  const { auth: betterAuthInstance } = await createAuth(pool, { onUserCreated: (u) => ensureMirroUser(pool, u) });
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', true);
+  // Better Auth reads the raw body itself, so it is mounted before express.json()
+  app.all('/api/ba/*', toNodeHandler(betterAuthInstance));
   app.use(express.json({ limit: '2mb' }));
   app.use((req, res, next) => {
     // the API is used cross-origin by tests and by a separately hosted client
@@ -40,7 +45,7 @@ export async function startApi({ port = Number(process.env.API_PORT || process.e
     app.use('/api/eval', evalRoutes(pool));
     log.info?.('[api] eval hooks enabled');
   }
-  app.use('/api/auth', authRoutes(pool, auth));
+  app.use('/api/auth', authRoutes(pool, auth, betterAuthInstance.api));
   app.use('/api', auth, boardRoutes(pool));
   app.use('/api', auth, contentRoutes(pool));
   app.use('/api', (_req, _res, next) => next(new HttpError(404, 'not_found')));

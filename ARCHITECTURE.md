@@ -81,6 +81,14 @@ This keeps loads to one snapshot plus a short tail, which is why a 2,000-object 
 
 Per-user undo in general is `Y.UndoManager` with `trackedOrigins = {LOCAL}`: it only ever reverts edits made in this browser, never anybody else's.
 
+## Sign-in (Better Auth)
+
+`apps/api/src/betterAuth.js` configures [Better Auth](https://www.better-auth.com) inside the api, mounted at `/api/ba/*`, with its tables (`auth_user`, `auth_account`, `auth_session`, `auth_verification`) in the same Postgres; they are created on boot by Better Auth's migrator.
+
+- **Methods**: email + password (hashed by Better Auth), Google, GitHub, Facebook and Microsoft. A provider is configured only when its client id and secret env vars are present.
+- **One user, many accounts**: `auth_account` holds one row per linked login (`credential`, `google`, `github`, ...) pointing at one `auth_user`. Signed-in users link more with `link-social`; first-time OAuth sign-in with a verified email that matches an existing email-verified user joins that user.
+- **Bridge to the rest of Mirro**: when Better Auth creates an identity, a hook creates the matching row in our `users` table (same id) plus a personal workspace. The browser then calls `GET /api/auth/token`, which checks the Better Auth session cookie and returns Mirro's JWT. That JWT is what the API, the sync WebSocket and role checks already use, so none of them changed, and the eval hooks still mint tokens directly.
+
 ## Permissions
 
 Roles: `owner > editor > commenter > viewer`. A user's role on a board is the stronger of their board membership and their workspace membership (`resolveRole`).

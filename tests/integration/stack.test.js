@@ -49,6 +49,8 @@ d('Mirro stack', () => {
     syncB = await startSync({ port: 0, log: quiet });
     process.env.SYNC_INTERNAL_URLS = `http://127.0.0.1:${syncA.port},http://127.0.0.1:${syncB.port}`;
     process.env.PROXY_SYNC = '0';
+    process.env.GITHUB_CLIENT_ID = 'test-gh'; process.env.GITHUB_CLIENT_SECRET = 'test-secret';
+    delete process.env.GOOGLE_CLIENT_ID;
     const { startApi } = await import('../../apps/api/src/index.js');
     api = await startApi({ port: 0, log: quiet });
     base = `http://127.0.0.1:${api.port}`;
@@ -80,7 +82,7 @@ d('Mirro stack', () => {
     expect((await http('POST', `${B}/share-links`, s.editor_token, { role: 'viewer' })).status).toBe(403);
     expect((await http('POST', `${B}/share-links`, s.owner_token, { role: 'viewer' })).status).toBe(201);
     expect((await http('POST', `${B}/objects`, s.editor_token, { type: 'nope' })).status).toBe(400);
-    const outsider = (await http('POST', '/api/auth/register', null, { email: `x${Date.now()}@t.io`, password: 'secret1', name: 'Outsider' })).body.token;
+    const outsider = (await http('POST', '/api/auth/register', null, { email: `x${Date.now()}@t.io`, password: 'secret12', name: 'Outsider' })).body.token;
     expect((await http('GET', `${B}/objects`, outsider)).status).toBe(404);
   });
 
@@ -170,7 +172,7 @@ d('Mirro stack', () => {
 
   it('share links grant their role and never downgrade', async () => {
     const link = (await http('POST', `/api/boards/${s.board_id}/share-links`, s.owner_token, { role: 'commenter' })).body;
-    const u = (await http('POST', '/api/auth/register', null, { email: `y${Date.now()}@t.io`, password: 'secret1', name: 'Guest' })).body.token;
+    const u = (await http('POST', '/api/auth/register', null, { email: `y${Date.now()}@t.io`, password: 'secret12', name: 'Guest' })).body.token;
     expect((await http('POST', `/api/share/${link.token}/join`, u)).status).toBe(200);
     expect((await http('GET', `/api/boards/${s.board_id}`, u)).body.role).toBe('commenter');
     const viewLink = (await http('POST', `/api/boards/${s.board_id}/share-links`, s.owner_token, { role: 'viewer' })).body;
@@ -178,5 +180,26 @@ d('Mirro stack', () => {
     expect((await http('GET', `/api/boards/${s.board_id}`, u)).body.role).toBe('commenter');
     await http('DELETE', `/api/boards/${s.board_id}/share-links/${link.token}`, s.owner_token);
     expect((await http('POST', `/api/share/${link.token}/join`, u)).status).toBe(404);
+  });
+
+  it('Better Auth: cookie sign-up becomes a Mirro user, providers switch on by env, accounts can be linked', async () => {
+    const email = `ba${Date.now()}@t.io`;
+    const hdr = { 'content-type': 'application/json', origin: base };
+    const up = await fetch(`${base}/api/ba/sign-up/email`, { method: 'POST', headers: hdr, body: JSON.stringify({ email, password: 'password12', name: 'Bea' }) });
+    expect(up.status).toBe(200);
+    const cookie = up.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
+    const tok = await (await fetch(`${base}/api/auth/token`, { headers: { cookie } })).json();
+    expect(tok.user.email).toBe(email);
+    // the Mirro token works with the normal API and the new user has a workspace
+    expect((await http('GET', '/api/workspaces', tok.token)).body.workspaces).toHaveLength(1);
+    expect((await http('GET', '/api/auth/providers')).body.providers.map((p) => p.id)).toEqual(['github']);
+    const accounts = await (await fetch(`${base}/api/ba/list-accounts`, { headers: { cookie } })).json();
+    expect(accounts.map((a) => a.providerId)).toEqual(['credential']);
+    const link = await (await fetch(`${base}/api/ba/link-social`, { method: 'POST', headers: { ...hdr, cookie }, body: JSON.stringify({ provider: 'github', callbackURL: '/#/account' }) })).json();
+    expect(link.url).toMatch(/^https:\/\/github\.com\/login\/oauth\/authorize\?.*client_id=test-gh/);
+    // google has no keys, so it is off
+    const g = await fetch(`${base}/api/ba/sign-in/social`, { method: 'POST', headers: hdr, body: JSON.stringify({ provider: 'google' }) });
+    expect(g.status).toBeGreaterThanOrEqual(400);
+    expect((await fetch(`${base}/api/auth/token`)).status).toBe(401);
   });
 });
