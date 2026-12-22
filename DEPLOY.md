@@ -103,6 +103,26 @@ MIRRO_URL=https://<your-api-domain> npx playwright test        # optional: brows
 
 Then open `https://<your-api-domain>`, create an account, and open the same board in two browsers.
 
+## Web client on Vercel (optional)
+
+The api serves the web client itself, so this is only needed to give the client its own address. Vercel then hosts the static files and nothing else; the api, sync, worker, Postgres and Redis stay where they are.
+
+```
+browser ── page, /api ──> Vercel ── /api forwarded ──> backend
+browser ── live-editing WebSocket (/sync) ───────────> backend
+```
+
+`/api` goes through Vercel so that sign-in cookies belong to the address people see, which browsers accept, and so that the test hooks work on that address. The WebSocket goes straight to the backend, because Vercel does not document WebSockets through a forwarded path.
+
+1. https://vercel.com/new → import this repo. Keep every build setting as it is; `vercel.mjs` sets them.
+2. Add the environment variable `MIRRO_BACKEND_URL` = the backend's public `https://` address. It is read when Vercel builds, so **redeploy after changing it**. Without it the page loads, but nothing can sign in.
+3. On the **api**, set `BETTER_AUTH_URL` to the Vercel production address (no trailing slash) and restart it. For the sign-in providers (3b), use the Vercel address in the callback URLs too.
+4. Check: `curl https://<project>.vercel.app/api/health` answers `{"ok":true}`, and a board opened there shows "● Live".
+
+Preview deployments have their own addresses, so signing in on one fails until its address is added to `TRUSTED_ORIGINS` on the api (comma-separated).
+
+Sign-in attempts are limited per visitor using the `x-real-ip` header, which Vercel sets. Someone calling the backend's own address directly can forge that header, so attempts are also limited per account: 20 in 15 minutes, reset by a successful sign-in.
+
 ## Keeping it up until the deadline
 
 - Each service: **Settings → Deploy → Restart policy: Always**.

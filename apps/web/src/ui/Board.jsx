@@ -1,4 +1,8 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
+import {
+  BringToFront, ChevronDown, Circle, Download, Frame, Hand, History, LayoutTemplate, Maximize, MessageSquare, Mic, Minus,
+  MousePointer2, MoveUpRight, Plus, Redo2, SendToBack, Share2, Square, StickyNote, Trash2, Type, Undo2, WandSparkles, X,
+} from 'lucide-react';
 import { api, auth } from '../api.js';
 import { BoardStore } from '../board/store.js';
 import { CanvasController, STICKY_COLORS } from '../board/controller.js';
@@ -9,13 +13,22 @@ import CommentsPanel from './CommentsPanel.jsx';
 import AIPanel from './AIPanel.jsx';
 import HistoryPanel from './HistoryPanel.jsx';
 import ShareDialog from './ShareDialog.jsx';
+import AccountMenu from './AccountMenu.jsx';
+import { Avatar, Menu, plural, roleLabel } from './kit.jsx';
+import { Mark } from './icons.jsx';
+import { askConfirm, askText } from './overlays.jsx';
 import { useVoiceStickies } from './voice.js';
 
 const TOOLS = [
-  ['select', '↖', 'Select (V)'], ['hand', '✋', 'Pan (H or hold Space)'], ['sticky', '🗒', 'Sticky note (S)'],
-  ['rect', '▭', 'Rectangle (R)'], ['ellipse', '◯', 'Ellipse (O)'], ['text', 'T', 'Text (T)'],
-  ['connector', '↗', 'Connector (C): drag from one shape to another'], ['frame', '⬚', 'Frame (F)'],
+  ['select', MousePointer2, 'Select', 'V'], ['hand', Hand, 'Pan', 'H'], null,
+  ['sticky', StickyNote, 'Sticky note', 'S'], ['text', Type, 'Text', 'T'], ['rect', Square, 'Rectangle', 'R'],
+  ['ellipse', Circle, 'Ellipse', 'O'], ['connector', MoveUpRight, 'Connector: drag from shape to shape', 'C'], ['frame', Frame, 'Frame', 'F'], null,
 ];
+const PANELS = [['comments', 'Comments', MessageSquare], ['ai', 'AI facilitator', WandSparkles], ['history', 'History', History]];
+const STATUS = { live: 'Live', offline: 'Offline, edits are saved here', connecting: 'Connecting…' };
+const COLOR_NAMES = ['Yellow', 'Orange', 'Pink', 'Purple', 'Blue', 'Cyan', 'Green', 'Grey'];
+const SMALL_SCREEN = '(max-width: 900px)';
+const noFocus = (e) => e.preventDefault(); // clicking a tool keeps the keyboard on the canvas
 
 export default function Board({ boardId, user, onLogout }) {
   const [meta, setMeta] = useState(null);
@@ -27,8 +40,7 @@ export default function Board({ boardId, user, onLogout }) {
   const [ui, setUi] = useState({ selection: [], tool: 'select', zoom: 1 });
   const [status, setStatus] = useState('connecting');
   const [peers, setPeers] = useState([]);
-  const [panel, setPanel] = useState('comments');
-  const [menu, setMenu] = useState(null);
+  const [panel, setPanel] = useState(() => (matchMedia(SMALL_SCREEN).matches ? null : 'comments'));
   const [share, setShare] = useState(false);
   const [, setTick] = useState(0);
   const [hud, setHud] = useState(null);
@@ -69,7 +81,6 @@ export default function Board({ boardId, user, onLogout }) {
   const sel = ui.selection.map((id) => store?.get(id)).filter(Boolean);
 
   const addTemplate = (key) => {
-    setMenu(null);
     const c = ctl.viewCenter();
     const ids = store.insert(TEMPLATES[key].build(Math.round(c.x - 700), Math.round(c.y - 300)));
     ctl.select(ids);
@@ -77,7 +88,6 @@ export default function Board({ boardId, user, onLogout }) {
   };
 
   const doExport = async (fmt) => {
-    setMenu(null);
     const objs = sel.length ? sel : store.list();
     const get = (id) => store.get(id);
     const name = (meta.board.title || 'board').replace(/[^\w-]+/g, '_');
@@ -86,9 +96,8 @@ export default function Board({ boardId, user, onLogout }) {
     if (fmt === 'pdf') await exportPDF(objs, get, name);
   };
 
-  const stress = () => {
-    setMenu(null);
-    if (!confirm('Add 2,000 sticky notes and shapes to this board? (performance demo)')) return;
+  const stress = async () => {
+    if (!(await askConfirm({ title: 'Add 2,000 objects?', body: 'This fills the board with notes and shapes to show how it performs. You can undo it.', action: 'Add objects' }))) return;
     const c = ctl.viewCenter();
     const items = [];
     for (let i = 0; i < 2000; i++) {
@@ -102,7 +111,7 @@ export default function Board({ boardId, user, onLogout }) {
 
   const rename = async () => {
     if (ro) return;
-    const title = prompt('Rename board', meta.board.title);
+    const title = await askText({ title: 'Rename board', label: 'Board name', value: meta.board.title, action: 'Rename' });
     if (!title) return;
     await api(`/boards/${boardId}`, { method: 'PATCH', body: { title } });
     setMeta({ ...meta, board: { ...meta.board, title } });
@@ -122,102 +131,132 @@ export default function Board({ boardId, user, onLogout }) {
   const onFocusObject = useCallback((id) => ctlRef.current?.focusObject(id), []);
   const onCounts = useCallback((m) => ctlRef.current?.setCommentCounts(m), []);
 
-  if (error) return <div className="center"><div className="error">{error}</div><a href="#/">Back to boards</a></div>;
+  if (error) return <div className="center"><h1>This board can't be opened</h1><p className="muted">{error}</p><a className="button" href="#/">Back to all boards</a></div>;
   if (!meta) return <div className="center muted">Opening board…</div>;
+
+  const goToPeer = (p) => {
+    if (!p.cursor || !ctl) return;
+    ctl.cam.x = p.cursor.x - ctl.w / 2 / ctl.cam.zoom;
+    ctl.cam.y = p.cursor.y - ctl.h / 2 / ctl.cam.zoom;
+    ctl.camChanged();
+  };
+  const fill = sel.length && sel.every((o) => o.fill === sel[0].fill) ? sel[0].fill : null;
+  const isEmpty = store && store.synced && store.cache.size === 0 && !ro;
 
   return (
     <div className="board">
       <header className="topbar">
-        <a className="logo" href="#/">Mirro</a>
-        <button className="title-btn" onClick={rename} title={ro ? '' : 'Rename'}>{meta.board.title}</button>
-        <span className={`status ${status}`} title="Connection">{status === 'live' ? '● Live' : status === 'offline' ? '● Offline: edits saved locally' : '● Connecting…'}</span>
-        <span className="role-pill">{meta.role}</span>
+        <a className="home-link" href="#/" aria-label="All boards" title="All boards"><Mark size={26} /></a>
+        <button className="title-btn" onClick={rename} title={ro ? undefined : 'Rename'}>{meta.board.title}</button>
+        <span className={`status ${status}`}>{STATUS[status] || STATUS.connecting}</span>
+        {ro && store && <span className="pill">{roleLabel(meta.role)}</span>}
         <div className="spacer" />
-        <div className="avatars">
-          {peers.slice(0, 8).map((p) => (
-            <span key={p.clientId} className="avatar" style={{ background: p.user.color }} title={p.user.name}
-              onClick={() => p.cursor && ctl && (ctl.cam.x = p.cursor.x - ctl.w / 2 / ctl.cam.zoom, ctl.cam.y = p.cursor.y - ctl.h / 2 / ctl.cam.zoom, ctl.camChanged())}>
-              {p.user.name.slice(0, 1).toUpperCase()}
-            </span>
-          ))}
-          {peers.length > 8 && <span className="avatar more">+{peers.length - 8}</span>}
-        </div>
-        <div className="menu-wrap">
-          <button onClick={() => setMenu(menu === 'insert' ? null : 'insert')}>Templates</button>
-          {menu === 'insert' && (
-            <div className="popover">
-              {Object.entries(TEMPLATES).map(([k, t]) => <button key={k} disabled={ro} onClick={() => addTemplate(k)}>{t.name}</button>)}
-              <hr />
-              <button disabled={ro} onClick={stress}>Perf demo: add 2,000 objects</button>
-            </div>
+        {peers.length > 0 && (
+          <div className="avatars" aria-label={`${plural(peers.length, 'other person').replace('persons', 'people')} on this board`}>
+            {peers.slice(0, 6).map((p) => (
+              <button key={p.clientId} className="avatar-btn" title={`Go to ${p.user.name}`} onClick={() => goToPeer(p)}><Avatar name={p.user.name} color={p.user.color} size={30} title={undefined} /></button>
+            ))}
+            {peers.length > 6 && <span className="avatar more">+{peers.length - 6}</span>}
+          </div>
+        )}
+        {!ro && (
+          <Menu trigger={(p) => <button {...p} aria-label="Templates"><LayoutTemplate size={16} /><span className="wide-only">Templates</span><ChevronDown size={14} /></button>}>
+            {(close) => (
+              <>
+                {Object.entries(TEMPLATES).map(([k, t]) => <button key={k} className="item" onClick={() => { close(); addTemplate(k); }}>{t.name}</button>)}
+                <hr />
+                <button className="item" onClick={() => { close(); stress(); }}>Performance demo: 2,000 objects</button>
+              </>
+            )}
+          </Menu>
+        )}
+        <Menu trigger={(p) => <button {...p} aria-label="Export"><Download size={16} /><span className="wide-only">Export</span><ChevronDown size={14} /></button>}>
+          {(close) => (
+            <>
+              <div className="menu-label">{sel.length ? `${sel.length} selected` : 'Whole board'}</div>
+              {[['png', 'PNG image'], ['svg', 'SVG drawing'], ['pdf', 'PDF document']].map(([f, l]) => <button key={f} className="item" onClick={() => { close(); doExport(f); }}>{l}</button>)}
+            </>
           )}
-        </div>
-        <div className="menu-wrap">
-          <button onClick={() => setMenu(menu === 'export' ? null : 'export')}>Export</button>
-          {menu === 'export' && (
-            <div className="popover">
-              <div className="muted small">{sel.length ? `${sel.length} selected objects` : 'Whole board'}</div>
-              <button onClick={() => doExport('png')}>PNG image</button>
-              <button onClick={() => doExport('svg')}>SVG vector</button>
-              <button onClick={() => doExport('pdf')}>PDF document</button>
-            </div>
-          )}
-        </div>
-        {meta.role === 'owner' && <button className="primary" onClick={() => setShare(true)}>Share</button>}
+        </Menu>
+        {meta.role === 'owner' && <button className="primary" onClick={() => setShare(true)}><Share2 size={16} />Share</button>}
         <Notifications />
-        <a className="muted small" href="#/account" title="Account and linked sign-ins">{user.name}</a>
-        <button onClick={onLogout} title={user.email}>Sign out</button>
+        <AccountMenu user={user} onLogout={onLogout} />
       </header>
 
       <div className="board-body">
-        <div className="toolbar">
-          {TOOLS.map(([t, icon, label]) => (
-            <button key={t} className={`tool ${ui.tool === t ? 'active' : ''}`} title={label}
-              disabled={ro && !['select', 'hand'].includes(t)} onClick={() => ctl?.setTool(t)}>{icon}</button>
-          ))}
-          <div className="sep" />
-          <button className="tool" title="Undo (Ctrl+Z)" disabled={ro || !store?.canUndo()} onClick={() => store.undo()}>↶</button>
-          <button className="tool" title="Redo (Ctrl+Shift+Z)" disabled={ro || !store?.canRedo()} onClick={() => store.redo()}>↷</button>
-          <div className="sep" />
-          <button className={`tool ${voice.listening ? 'active rec' : ''}`} title={voice.supported ? 'Voice to sticky notes' : 'Voice input is not supported in this browser'}
-            disabled={ro || !voice.supported} onClick={voice.toggle}>🎤</button>
-        </div>
-
         <div className="canvas-host" ref={hostRef}>
-          <canvas ref={canvasRef} tabIndex={0} />
-          {voice.listening && <div className="voice-banner">Listening… each sentence becomes a sticky note. {voice.interim && <i>“{voice.interim}”</i>}</div>}
+          <canvas ref={canvasRef} tabIndex={0} aria-label="Board canvas" />
+
+          <div className="toolbar floating" role="toolbar" aria-label="Tools" aria-orientation="vertical" onMouseDown={noFocus}>
+            {TOOLS.map((tool, i) => {
+              if (!tool) return <div className="sep" key={i} />;
+              const [t, Icon, label, key] = tool;
+              return (
+                <button key={t} className="tool" aria-pressed={ui.tool === t} aria-label={label} data-tip={label} data-key={key}
+                  disabled={ro && !['select', 'hand'].includes(t)} onClick={() => ctl?.setTool(t)}><Icon size={19} strokeWidth={1.8} /></button>
+              );
+            })}
+            <button className={`tool ${voice.listening ? 'rec' : ''}`} aria-pressed={voice.listening} aria-label="Voice to sticky notes"
+              data-tip={voice.supported ? 'Voice to sticky notes' : 'Voice needs Chrome, Edge or Safari'}
+              disabled={ro || !voice.supported} onClick={voice.toggle}><Mic size={19} strokeWidth={1.8} /></button>
+            <div className="sep" />
+            <button className="tool" aria-label="Undo" data-tip="Undo" data-key="Ctrl Z" disabled={ro || !store?.canUndo()} onClick={() => store.undo()}><Undo2 size={19} strokeWidth={1.8} /></button>
+            <button className="tool" aria-label="Redo" data-tip="Redo" data-key="Ctrl Shift Z" disabled={ro || !store?.canRedo()} onClick={() => store.redo()}><Redo2 size={19} strokeWidth={1.8} /></button>
+          </div>
+
+          {voice.listening && <div className="voice-banner"><span className="rec-dot" />{voice.interim || 'Listening. Each sentence becomes a sticky note.'}</div>}
+
           {sel.length > 0 && !ro && (
-            <div className="selbar">
-              {STICKY_COLORS.map((c) => <button key={c} className="swatch" style={{ background: c }} onClick={() => setColor(c)} />)}
-              <button className="swatch" style={{ background: '#fff' }} onClick={() => setColor('#ffffff')} />
-              <button onClick={() => bringFront(true)} title="Bring to front">⤒</button>
-              <button onClick={() => bringFront(false)} title="Send to back">⤓</button>
-              <button onClick={() => { store.remove(ui.selection); ctl.select([]); }} title="Delete">🗑</button>
-              <span className="muted small">{sel.length} selected</span>
+            <div className="selbar floating" role="toolbar" aria-label="Selection" onMouseDown={noFocus}>
+              {[...STICKY_COLORS, '#ffffff'].map((c, i) => (
+                <button key={c} className="swatch" style={{ background: c }} aria-label={COLOR_NAMES[i] || 'White'} title={COLOR_NAMES[i] || 'White'} aria-pressed={fill === c} onClick={() => setColor(c)} />
+              ))}
+              <div className="sep" />
+              <button className="tool" onClick={() => bringFront(true)} aria-label="Bring to front" title="Bring to front"><BringToFront size={18} strokeWidth={1.8} /></button>
+              <button className="tool" onClick={() => bringFront(false)} aria-label="Send to back" title="Send to back"><SendToBack size={18} strokeWidth={1.8} /></button>
+              <button className="tool" onClick={() => { store.remove(ui.selection); ctl.select([]); }} aria-label="Delete" title="Delete (Del)"><Trash2 size={18} strokeWidth={1.8} /></button>
+              {sel.length > 1 && <span className="muted small count-label">{sel.length} selected</span>}
             </div>
           )}
-          <div className="zoombar">
-            <button onClick={() => ctl.setZoom(ctl.cam.zoom / 1.25)}>−</button>
-            <span>{Math.round(ui.zoom * 100)}%</span>
-            <button onClick={() => ctl.setZoom(ctl.cam.zoom * 1.25)}>+</button>
-            <button onClick={() => ctl.zoomToFit()} title="Fit (Shift+1)">Fit</button>
-            {hud && <span className="muted small hud">{hud.count} objects · {hud.drawn} drawn · {hud.frameMs.toFixed(1)} ms/frame</span>}
+
+          <div className="zoombar floating" onMouseDown={noFocus}>
+            <button className="tool" aria-label="Zoom out" title="Zoom out" onClick={() => ctl.setZoom(ctl.cam.zoom / 1.25)}><Minus size={16} /></button>
+            <button className="zoom-level" title="Reset to 100%" onClick={() => ctl.setZoom(1)}>{Math.round(ui.zoom * 100)}%</button>
+            <button className="tool" aria-label="Zoom in" title="Zoom in" onClick={() => ctl.setZoom(ctl.cam.zoom * 1.25)}><Plus size={16} /></button>
+            <button className="tool" aria-label="Fit board to screen" title="Fit board to screen (Shift 1)" onClick={() => ctl.zoomToFit()}><Maximize size={16} /></button>
+            {hud && <span className="muted small hud" title={`${hud.drawn} on screen, drawn in ${hud.frameMs.toFixed(1)} ms per frame`}>{plural(hud.count, 'object')} · {hud.frameMs.toFixed(1)} ms</span>}
           </div>
-          {store && store.cache.size === 0 && !ro && <div className="empty-hint">Double-click to add a sticky note, or pick a template.</div>}
+
+          {isEmpty && (
+            <>
+              <div className="empty-hint"><b>Double-click anywhere to add a sticky note</b><span>or press S, then click where you want it</span></div>
+              <div className="starters" onMouseDown={noFocus}>
+                <span className="muted">Start from a template</span>
+                {Object.entries(TEMPLATES).map(([k, t]) => <button key={k} onClick={() => addTemplate(k)}>{t.name}</button>)}
+              </div>
+            </>
+          )}
+
+          {!panel && (
+            <div className="panel-rail floating">
+              {PANELS.map(([k, l, Icon]) => <button key={k} className="tool" aria-label={l} data-tip={l} onClick={() => setPanel(k)}><Icon size={19} strokeWidth={1.8} /></button>)}
+            </div>
+          )}
         </div>
 
-        <aside className="sidepanel">
-          <div className="tabs">
-            {[['comments', 'Comments'], ['ai', 'AI facilitator'], ['history', 'History']].map(([k, l]) => (
-              <button key={k} className={panel === k ? 'active' : ''} onClick={() => setPanel(k)}>{l}</button>
-            ))}
+        {/* the comments panel stays mounted: it also feeds the comment counts on the canvas */}
+        <aside className="sidepanel" hidden={!panel}>
+          <div className="tabs" role="tablist">
+            {PANELS.map(([k, l]) => <button key={k} role="tab" aria-selected={panel === k} onClick={() => setPanel(k)}>{l}</button>)}
+            <div className="spacer" />
+            <button className="icon-btn" aria-label="Close panel" title="Close panel" onClick={() => setPanel(null)}><X size={18} /></button>
           </div>
-          {store && panel === 'comments' && <CommentsPanel boardId={boardId} role={meta.role} me={user} selection={ui.selection} store={store} onFocus={onFocusObject} onCounts={onCounts} />}
+          {store && <CommentsPanel hidden={panel !== 'comments'} boardId={boardId} role={meta.role} me={user} selection={ui.selection} store={store} onFocus={onFocusObject} onCounts={onCounts} />}
           {store && panel === 'ai' && <AIPanel boardId={boardId} role={meta.role} store={store} ctlRef={ctlRef} selection={ui.selection} />}
           {store && panel === 'history' && <HistoryPanel boardId={boardId} role={meta.role} />}
         </aside>
       </div>
-      {share && <ShareDialog boardId={boardId} onClose={() => setShare(false)} />}
+      {share && <ShareDialog boardId={boardId} me={user} onClose={() => setShare(false)} />}
     </div>
   );
 }
