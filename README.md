@@ -33,7 +33,7 @@ Or the whole stack, including two sync instances behind Redis:
 docker compose up --build       # http://localhost:4000
 ```
 
-Set `ANTHROPIC_API_KEY` for the worker to use Claude (`claude-opus-5-5` by default, `AI_MODEL` to change). Without a key the facilitator still works using built-in heuristics, and job results say `engine: heuristic`.
+Set `ANTHROPIC_API_KEY` for the worker to use Claude (`claude-opus-5-5` by default, `AI_MODEL` to change). Without a key, or if a Claude call fails, the facilitator still works using built-in heuristics, and job results say `engine: heuristic`.
 
 ## Test hooks (for automated grading)
 
