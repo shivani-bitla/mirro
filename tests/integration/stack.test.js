@@ -22,9 +22,9 @@ async function http(method, path, token, body) {
   return { status: res.status, body: await res.json().catch(() => null) };
 }
 
-function connect(port, boardId, token) {
+function connect(port, boardId, token, device) {
   const doc = new Y.Doc();
-  const p = new WebsocketProvider(`ws://127.0.0.1:${port}/sync`, boardId, doc, { WebSocketPolyfill: WebSocket, params: { token }, disableBc: true });
+  const p = new WebsocketProvider(`ws://127.0.0.1:${port}/sync`, boardId, doc, { WebSocketPolyfill: WebSocket, params: { token, ...(device && { device }) }, disableBc: true });
   providers.push(p);
   return new Promise((resolve) => p.once('sync', () => resolve({ doc, p })));
 }
@@ -180,6 +180,60 @@ d('Mirro stack', () => {
     expect((await http('GET', `/api/boards/${s.board_id}`, u)).body.role).toBe('commenter');
     await http('DELETE', `/api/boards/${s.board_id}/share-links/${link.token}`, s.owner_token);
     expect((await http('POST', `/api/share/${link.token}/join`, u)).status).toBe(404);
+  });
+
+  it('tracks devices on both sync instances and what still has to be pushed to each', async () => {
+    const t = (await http('POST', '/api/eval/session')).body;
+    const B = `/api/boards/${t.board_id}`;
+    const status = async () => (await http('GET', `${B}/devices`, t.owner_token)).body;
+    const find = (r, id) => r.devices.find((x) => x.device_id === id);
+    const counts = async (total, online, upToDate, need) => {
+      let r;
+      await until(async () => {
+        r = await status();
+        return r.devices_total === total && r.devices_online === online && r.up_to_date === upToDate && r.need_push === need;
+      }).catch((e) => { throw new Error(`${e.message}: ${JSON.stringify(r)}`); });
+      return r;
+    };
+    expect((await http('GET', `${B}/devices`, t.editor_token)).status).toBe(403);
+    await counts(0, 0, 0, 0);
+
+    // one device per sync instance, plus a client that sends no device id
+    const note = (await http('POST', `${B}/objects`, t.owner_token, { type: 'sticky', text: 'one' })).body.id;
+    const laptop = await connect(syncA.port, t.board_id, t.owner_token, 'laptop');
+    const phone = await connect(syncB.port, t.board_id, t.editor_token, 'phone');
+    const plain = await connect(syncB.port, t.board_id, t.viewer_token);
+    await counts(3, 3, 3, 0);
+    plain.p.destroy(); // only counted while connected
+    await counts(2, 2, 2, 0);
+
+    // the phone leaves; a deletion made meanwhile is what it is missing
+    phone.p.destroy();
+    await counts(2, 1, 2, 0);
+    await http('DELETE', `${B}/objects/${note}`, t.owner_token);
+    const behind = find(await counts(2, 1, 1, 1), 'phone');
+    expect(behind).toMatchObject({ online: false, needs_push: true });
+    expect(behind.bytes_to_push).toBeGreaterThan(0);
+
+    // it comes back through the other instance and catches up
+    await connect(syncA.port, t.board_id, t.editor_token, 'phone');
+    await counts(2, 2, 2, 0);
+
+    // still connected but not receiving (a stalled network) is reported as behind
+    laptop.p.ws._socket.pause();
+    await http('POST', `${B}/objects`, t.owner_token, { type: 'sticky', text: 'two' });
+    expect(find(await counts(2, 2, 1, 1), 'laptop')).toMatchObject({ online: true, needs_push: true });
+    laptop.p.ws._socket.resume();
+    await counts(2, 2, 2, 0);
+
+    // a device whose heartbeat stopped (its sync instance died) is not shown as online
+    await api.pool.query("UPDATE board_devices SET last_seen_at = now() - interval '2 minutes' WHERE board_id = $1 AND device_id = 'laptop'", [t.board_id]);
+    await counts(2, 1, 2, 0);
+
+    // nothing should be pushed to someone who lost access
+    const editor = (await http('GET', `${B}/members`, t.owner_token)).body.members.find((m) => m.role === 'editor');
+    await http('DELETE', `${B}/members/${editor.id}`, t.owner_token);
+    expect(find(await counts(1, 0, 1, 0), 'phone')).toBeUndefined();
   });
 
   it('Better Auth: cookie sign-up becomes a Mirro user, providers switch on by env, accounts can be linked', async () => {

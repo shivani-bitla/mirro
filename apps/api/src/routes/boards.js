@@ -133,6 +133,11 @@ export default function boardRoutes(pool) {
     res.json({ ok: true });
   }));
 
+  // ---- devices: who has this board, and what still has to be pushed to them ----
+  r.get('/boards/:boardId/devices', requireBoardRole(pool, 'owner'), wrap(async (req, res) => {
+    res.json(await sync('GET', `/internal/boards/${req.params.boardId}/devices`));
+  }));
+
   // ---- share links ----
   r.get('/boards/:boardId/share-links', requireBoardRole(pool, 'owner'), wrap(async (req, res) => {
     const { rows } = await pool.query(

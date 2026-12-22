@@ -15,6 +15,7 @@ export const MSG_QUERY_AWARENESS = 3;
 const R_UPDATE = 0, R_AWARENESS = 1, R_SYNC_REQ = 2;
 
 const IDLE_UNLOAD_MS = Number(process.env.IDLE_UNLOAD_MS || 60_000);
+const CONFIRM_MS = 1000; // ask devices to confirm what they have at most this often
 
 /** Origins that mean "this update did not come from one of our own clients". */
 const REMOTE = 'redis';
@@ -27,7 +28,10 @@ export class Room {
     this.doc = new Y.Doc();
     this.awareness = new awarenessProtocol.Awareness(this.doc);
     this.awareness.setLocalState(null);
-    this.conns = new Map(); // ws -> { clientIds:Set, readOnly, user }
+    this.conns = new Map(); // ws -> { clientIds:Set, readOnly, user, device, asked:Map }
+    this.confirmTimer = null;
+    this.lastConfirm = 0;
+    this.pings = 0;
     this.logRows = 0;
     this.lastUsed = Date.now();
     this.unloadTimer = null;
@@ -67,6 +71,7 @@ export class Room {
     encoding.writeVarUint(enc, MSG_SYNC);
     syncProtocol.writeUpdate(enc, update);
     this.broadcast(encoding.toUint8Array(enc), origin);
+    this.confirmSoon();
     if (origin === LOAD || origin === REMOTE) return;
     // Our own client (or the internal REST API) produced this update:
     // we are responsible for persisting it and telling the other instances.
@@ -90,6 +95,37 @@ export class Room {
     }
   }
 
+  /** After a change, ask every device to confirm it has the new version (see devices.js). */
+  confirmSoon() {
+    if (this.confirmTimer) return;
+    this.confirmTimer = setTimeout(() => {
+      this.confirmTimer = null;
+      this.lastConfirm = Date.now();
+      this.askToConfirm([...this.conns.keys()]);
+    }, Math.max(0, this.lastConfirm + CONFIRM_MS - Date.now()));
+  }
+
+  askToConfirm(sockets) {
+    // skip sockets that haven't been sent the board yet: their pong would prove nothing
+    const ready = sockets.filter((ws) => ws.readyState === 1 && this.conns.get(ws)?.hasBoard);
+    if (!ready.length) return;
+    const version = Y.snapshot(this.doc);
+    const n = ++this.pings;
+    for (const ws of ready) {
+      this.conns.get(ws).asked.set(n, version);
+      ws.ping(String(n));
+    }
+  }
+
+  onPong(ws, n) {
+    const conn = this.conns.get(ws);
+    if (!conn) return;
+    // the plain 30s heartbeat carries no number: the device is alive, nothing new confirmed
+    const version = conn.asked.get(n);
+    for (const k of conn.asked.keys()) if (k <= n) conn.asked.delete(k);
+    this.manager.devices.seen(this.boardId, conn, version);
+  }
+
   touch() {
     this.lastUsed = Date.now();
   }
@@ -104,9 +140,12 @@ export class Room {
     }
   }
 
-  addConn(ws, { user, readOnly }) {
+  addConn(ws, { user, readOnly, deviceId }) {
     clearTimeout(this.unloadTimer);
-    this.conns.set(ws, { clientIds: new Set(), readOnly, user });
+    const conn = { clientIds: new Set(), readOnly, user, device: this.manager.devices.identify(deviceId), asked: new Map() };
+    this.conns.set(ws, conn);
+    this.manager.devices.seen(this.boardId, conn);
+    ws.on('pong', (data) => this.onPong(ws, Number(data.toString())));
     ws.on('message', (data) => {
       try {
         this.onMessage(ws, new Uint8Array(data));
@@ -143,6 +182,11 @@ export class Room {
       encoding.writeVarUint(enc, MSG_SYNC);
       syncProtocol.readSyncMessage(dec, enc, this.doc, ws);
       if (encoding.length(enc) > 1) send(ws, encoding.toUint8Array(enc));
+      if (sub === syncProtocol.messageYjsSyncStep1) {
+        // it told us what it has and we just sent the rest
+        conn.hasBoard = true;
+        this.askToConfirm([ws]);
+      }
     } else if (type === MSG_AWARENESS) {
       const update = decoding.readVarUint8Array(dec);
       awarenessProtocol.applyAwarenessUpdate(this.awareness, update, ws);
@@ -158,6 +202,7 @@ export class Room {
     const conn = this.conns.get(ws);
     if (!conn) return;
     this.conns.delete(ws);
+    this.manager.devices.left(this.boardId, conn);
     awarenessProtocol.removeAwarenessStates(this.awareness, [...conn.clientIds], null);
     this.scheduleUnload();
   }
@@ -186,8 +231,9 @@ export function send(ws, buf) {
 }
 
 export class RoomManager {
-  constructor({ persistence, redisPub, redisSub, instanceId, log = console }) {
+  constructor({ persistence, devices, redisPub, redisSub, instanceId, log = console }) {
     this.persistence = persistence;
+    this.devices = devices;
     this.pub = redisPub;
     this.sub = redisSub;
     this.instanceId = instanceId;
@@ -259,6 +305,7 @@ export class RoomManager {
     for (const id of [...this.rooms.keys()]) {
       const room = this.rooms.get(id);
       for (const ws of room.conns.keys()) ws.close(1012, 'restarting');
+      await Promise.all([...room.conns.values()].map((conn) => this.devices.left(id, conn)));
       room.conns.clear();
       await this.unload(id);
     }

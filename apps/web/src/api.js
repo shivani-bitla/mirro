@@ -1,9 +1,19 @@
+import { newId } from '@mirro/shared';
+
 const TOKEN_KEY = 'mirro.token';
+const DEVICE_KEY = 'mirro.device';
 
 export const auth = {
   get token() { return localStorage.getItem(TOKEN_KEY); },
   set token(t) { t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY); },
 };
+
+/** A random id kept in this browser, so the server can tell a user's devices apart. */
+export function deviceId() {
+  let id = localStorage.getItem(DEVICE_KEY);
+  if (!id) localStorage.setItem(DEVICE_KEY, id = newId('dev'));
+  return id;
+}
 
 export async function api(path, { method = 'GET', body } = {}) {
   const res = await fetch(`/api${path}`, {

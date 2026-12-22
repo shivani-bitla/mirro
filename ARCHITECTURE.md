@@ -70,6 +70,18 @@ This keeps loads to one snapshot plus a short tail, which is why a 2,000-object 
 
 **Version history** stores full encoded states in `board_versions` (autosaves, named saves, and a "Before restore" copy taken before every restore). **Restore** does not rewind the CRDT, which would break every connected replica. Instead `diffToTarget` computes the forward change (create, update, delete) that turns the live board into the old one, and applies it as one tracked action. Everyone receives it as a normal edit, and it can be undone like an AI result.
 
+## Which devices have a board, and what is left to push
+
+`GET /api/boards/:id/devices` (owner only, `apps/sync/src/devices.js`) lists every browser that has opened the board and says, for each, whether it is online, whether it is up to date, and how many bytes it still needs.
+
+1. **A version is a Yjs snapshot**: the state vector (how many edits we hold from each writer) plus the set of deletions. The state vector alone is not enough, because deleting an object does not move it.
+2. **Devices confirm with a ping.** After sending an edit, sync sends a WebSocket ping, at most once a second per board. Browsers answer pings by themselves and a socket keeps its messages in order, so the pong proves that everything before it arrived. The confirmed version is saved in `board_devices`.
+3. **The answer is a comparison.** If the device's version equals the live board, nothing needs pushing. If not, `Y.encodeStateAsUpdate(doc, deviceStateVector)` is exactly what Yjs would send, and its size is reported.
+
+Both sync instances write to the same table, so the counts cover devices on either one and remember devices that are offline. A device is a random id kept in the browser's `localStorage`; a client that sends none is counted only while connected. People who lost access and devices unseen for 30 days are left out.
+
+This is reporting only. What is really sent is still decided by the Yjs handshake on connect, so a stale row can never lose an edit. When unsure it says "needs push": someone who closes the tab within a second of an edit may be listed as behind until they return. It covers one direction, server to device: edits made on an offline device are unknown to the server until that device reconnects and sends them.
+
 ## How the AI edit stays undoable for everyone
 
 1. `POST /api/boards/:id/ai/{cluster|diagram|summary|critique}` inserts an `ai_jobs` row and `NOTIFY`s the worker. The client polls the job for status and progress.

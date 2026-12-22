@@ -16,6 +16,7 @@ import {
 import { migrate, poolConfig } from '@mirro/shared/node';
 import { Persistence } from './persistence.js';
 import { RoomManager } from './rooms.js';
+import { DeviceTracker } from './devices.js';
 
 const PORT = Number(process.env.SYNC_PORT || process.env.PORT || 4001);
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret-change-me';
@@ -32,7 +33,7 @@ export async function startSync({ port = PORT, log = console } = {}) {
     log.info?.(`[sync ${instanceId}] redis fan-out enabled`);
   }
   const persistence = new Persistence(pool, log);
-  const rooms = new RoomManager({ persistence, redisPub, redisSub, instanceId, log });
+  const rooms = new RoomManager({ persistence, devices: new DeviceTracker(pool, log), redisPub, redisSub, instanceId, log });
 
   const server = http.createServer((req, res) => handleHttp(req, res, { rooms, pool, instanceId }).catch((e) => {
     log.error('[sync http]', e);
@@ -58,7 +59,7 @@ export async function startSync({ port = PORT, log = console } = {}) {
       wss.handleUpgrade(req, socket, head, (ws) => {
         ws.isAlive = true;
         ws.on('pong', () => (ws.isAlive = true));
-        room.addConn(ws, { user: { id: payload.sub, name: payload.name }, readOnly: !canEdit(role) });
+        room.addConn(ws, { user: { id: payload.sub, name: payload.name }, readOnly: !canEdit(role), deviceId: url.searchParams.get('device') });
       });
     } catch (e) {
       const code = e.code || 500;
@@ -152,6 +153,7 @@ async function handleHttp(req, res, { rooms, pool, instanceId }) {
     res.writeHead(200, { 'content-type': 'application/octet-stream' });
     return res.end(Buffer.from(Y.encodeStateAsUpdate(doc)));
   }
+  if (rest === '/devices' && method === 'GET') return json(res, 200, await rooms.devices.status(boardId, doc));
   if (rest === '/actions' && method === 'GET') return json(res, 200, { actions: listActions(doc) });
   if (rest === '/actions' && method === 'POST') {
     // apply a tracked (undoable) change set: AI results
