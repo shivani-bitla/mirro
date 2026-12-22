@@ -16,11 +16,10 @@ Project **Settings → Shared Variables**, add:
 
 | Name | Value |
 |---|---|
-| `JWT_SECRET` | a long random string (e.g. `openssl rand -hex 32`) |
-| `INTERNAL_TOKEN` | another long random string |
 | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` |
 | `REDIS_URL` | `${{Redis.REDIS_URL}}` |
-| `BETTER_AUTH_SECRET` | another long random string (signs sign-in sessions) |
+
+The signing secrets (`JWT_SECRET`, `INTERNAL_TOKEN`, `BETTER_AUTH_SECRET`) need no setup: on first boot the services generate random values and keep them in Postgres. To manage one yourself, set it here as a shared variable (e.g. `openssl rand -hex 32`) and it takes precedence.
 
 Then share them with every Mirro service (each service's **Variables → Shared variables**).
 
@@ -117,7 +116,6 @@ Run everything in one container (still separate processes) with Postgres and Red
 ```
 MIRRO_SERVICE=all
 EVAL_HOOKS=1
-JWT_SECRET=...  INTERNAL_TOKEN=...
 DATABASE_URL=${{Postgres.DATABASE_URL}}
 REDIS_URL=${{Redis.REDIS_URL}}
 ANTHROPIC_API_KEY=...   # optional
