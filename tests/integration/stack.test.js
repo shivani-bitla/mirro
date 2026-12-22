@@ -91,6 +91,16 @@ d('Mirro stack', () => {
     expect((await http('POST', '/api/auth/login', null, { email: other, password: 'password12' })).status).toBe(200);
   });
 
+  it('gives each visitor their own sign-in limit when the host overwrites x-real-ip', async () => {
+    const tryAs = (visitor, i) => fetch(`${base}/api/ba/sign-in/email`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'http://localhost:4000', 'x-real-ip': '198.51.100.7', 'x-vercel-forwarded-for': visitor },
+      body: JSON.stringify({ email: `nobody${i}@t.io`, password: 'wrong-password' }),
+    }).then((r) => r.status);
+    const codes = await Promise.all(Array.from({ length: 8 }, (_, i) => tryAs(`192.0.2.${i}`, i)));
+    expect(codes).toEqual(Array(8).fill(401));
+  });
+
   it('enforces roles on the server', async () => {
     const B = `/api/boards/${s.board_id}`;
     expect((await http('GET', `${B}/objects`)).status).toBe(401);

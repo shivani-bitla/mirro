@@ -74,10 +74,11 @@ export function authOptions(pool, { onUserCreated, env = process.env } = {}) {
     advanced: {
       useSecureCookies: baseURL.startsWith('https://'),
       // Sign-in attempts are limited per visitor address. Behind Vercel, x-forwarded-for
-      // ends up holding Vercel's address, so everyone would share one limit; Vercel puts
-      // the visitor's own address in x-real-ip. A direct caller can forge that header,
-      // which is why signInLimit.js also limits attempts per account.
-      ipAddress: { ipAddressHeaders: ['x-real-ip', 'x-forwarded-for'] },
+      // ends up holding Vercel's address, so everyone would share one limit. Vercel puts
+      // the visitor's own address in x-real-ip and x-vercel-forwarded-for, and some hosts
+      // (Railway) overwrite x-real-ip, so the Vercel-only header is read first. A direct
+      // caller can forge it, which is why signInLimit.js also limits attempts per account.
+      ipAddress: { ipAddressHeaders: ['x-vercel-forwarded-for', 'x-real-ip', 'x-forwarded-for'] },
     },
   };
 }
