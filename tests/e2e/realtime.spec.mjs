@@ -158,3 +158,66 @@ test('a 2,000 object board loads in under 2 seconds', async ({ browser, request 
   expect(frame).toBeLessThan(16);
   await ctx.close();
 });
+
+test('a notification jumps to its comment, on a first visit and on a board that is already open', async ({ browser, request }) => {
+  const s = await evalSession(request);
+  const as = (role) => ({ headers: { authorization: `Bearer ${s[`${role}_token`]}` } });
+  const add = async (x, text) => (await (await request.post(`/api/boards/${s.board_id}/objects`, { ...as('owner'), data: { type: 'sticky', x, y: 0, w: 200, h: 200, text } })).json()).id;
+  const near = await add(0, 'near');
+  const far = await add(9000, 'far away');
+  const owner = (await (await request.get(`/api/boards/${s.board_id}/members`, as('owner'))).json()).members.find((m) => m.role === 'owner');
+  const comment = (body, object_id) => request.post(`/api/boards/${s.board_id}/comments`, { ...as('commenter'), data: { body: `@${owner.handle} ${body}`, object_id } });
+  await comment('look at this note', far);
+  await comment('about the whole board');
+
+  const { ctx, page } = await openBoard(browser, s, 'owner');
+  const selection = () => page.evaluate(() => [...window.mirro.ctl.selection]);
+  const farOnScreen = () => page.evaluate((id) => {
+    const { ctl, store } = window.mirro;
+    const o = store.get(id), p = ctl.toScreen(o.x + o.w / 2, o.y + o.h / 2);
+    return p.x > 0 && p.x < ctl.w && p.y > 0 && p.y < ctl.h;
+  }, far);
+  const openNotification = async (text) => {
+    await page.getByRole('button', { name: /^Notifications/ }).click();
+    await page.locator('.notif-item', { hasText: text }).click();
+  };
+  const lookElsewhere = async () => {
+    await page.getByRole('tab', { name: 'History' }).click();
+    await page.evaluate((id) => window.mirro.ctl.focusObject(id), near);
+    expect(await farOnScreen()).toBe(false);
+  };
+
+  // twice, because clicking the same notification again must work too
+  for (let i = 0; i < 2; i++) {
+    await lookElsewhere();
+    await openNotification('look at this note');
+    await expect.poll(selection).toEqual([far]);
+    expect(await farOnScreen()).toBe(true);
+    await expect(page.locator('.thread', { hasText: 'look at this note' })).toBeVisible();
+  }
+  // a comment on the board itself has no object to jump to: show the comments
+  await lookElsewhere();
+  await openNotification('about the whole board');
+  await expect(page.locator('.thread', { hasText: 'about the whole board' })).toBeVisible();
+
+  // a notification from another board opens that board, at the comment
+  const ws = (await (await request.get('/api/workspaces', as('owner'))).json()).workspaces[0];
+  const other = (await (await request.post('/api/boards', { ...as('owner'), data: { workspace_id: ws.id, title: 'Other board' } })).json()).id;
+  const members = (await (await request.get(`/api/boards/${s.board_id}/members`, as('owner'))).json()).members;
+  await request.post(`/api/boards/${other}/members`, { ...as('owner'), data: { user_id: members.find((m) => m.role === 'commenter').id, role: 'commenter' } });
+  const note = (await (await request.post(`/api/boards/${other}/objects`, { ...as('owner'), data: { type: 'sticky', x: 5000, y: 0, text: 'elsewhere' } })).json()).id;
+  await request.post(`/api/boards/${other}/comments`, { ...as('commenter'), data: { body: `@${owner.handle} over here`, object_id: note } });
+  await page.reload();
+  await page.waitForFunction(() => window.mirro?.store?.synced);
+  await openNotification('over here');
+  await expect.poll(() => page.evaluate(() => [window.mirro.store.boardId, ...window.mirro.ctl.selection])).toEqual([other, note]);
+  expect(new URL(page.url()).hash).toBe(`#/b/${other}`);
+  await ctx.close();
+
+  // first visit in a fresh browser: nothing is cached, so the note arrives after the page opens
+  const fresh = await browser.newContext();
+  const first = await fresh.newPage();
+  await first.goto(`/#/b/${s.board_id}?focus=${far}&token=${s.owner_token}`);
+  await expect.poll(() => first.evaluate(() => [...(window.mirro?.ctl?.selection || [])])).toEqual([far]);
+  await fresh.close();
+});

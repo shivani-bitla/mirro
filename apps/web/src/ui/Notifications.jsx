@@ -20,7 +20,7 @@ export default function Notifications() {
   const openItem = (n) => {
     api('/notifications/read', { method: 'POST', body: { ids: [n.id] } });
     if (!n.read_at) setData({ unread: data.unread - 1, notifications: data.notifications.map((x) => (x.id === n.id ? { ...x, read_at: new Date().toISOString() } : x)) });
-    go(`/b/${n.board_id}${n.object_id ? `?focus=${n.object_id}` : ''}`);
+    go(`/b/${n.board_id}?comment=${n.comment_id}${n.object_id ? `&focus=${n.object_id}` : ''}`);
   };
   return (
     <Menu className="notif-pop" trigger={(p) => (

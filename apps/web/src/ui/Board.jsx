@@ -68,10 +68,24 @@ export default function Board({ boardId, user, onLogout }) {
     const ctl = new CanvasController({ canvas: canvasRef.current, host: hostRef.current, store, onChange: setUi });
     ctlRef.current = ctl;
     window.mirro = { store, ctl }; // handy for debugging and automated tests
-    const focus = location.hash.match(/focus=([^&]+)/);
-    if (focus) store.on((t) => t === 'load' && setTimeout(() => ctl.focusObject(focus[1]), 50));
+    // links from notifications: ?comment=<id>&focus=<object id>
+    const followLink = () => {
+      if (!location.hash.startsWith(`#/b/${boardId}?`)) return; // no parameters, or on the way to another board
+      const params = new URLSearchParams(location.hash.split('?')[1]);
+      const id = params.get('focus');
+      if (!id && !params.get('comment')) return;
+      if (id && !store.get(id) && !store.synced) return; // not loaded yet: runs again after the sync
+      if (id && store.get(id)) ctl.focusObject(id);
+      else ctl.select([]);
+      setPanel('comments');
+      // drop the parameters, so that clicking the same notification again changes the address
+      history.replaceState(null, '', `#/b/${boardId}`);
+    };
+    const offLink = store.on((t) => (t === 'load' || t === 'status') && followLink());
+    window.addEventListener('hashchange', followLink);
+    followLink();
     const t = setInterval(() => setHud({ ...ctl.stats, count: store.cache.size }), 1000);
-    return () => { clearInterval(t); ctl.destroy(); ctlRef.current = null; };
+    return () => { clearInterval(t); offLink(); window.removeEventListener('hashchange', followLink); ctl.destroy(); ctlRef.current = null; };
   }, [store]);
 
   const voice = useVoiceStickies(store, ctlRef);
