@@ -9,16 +9,17 @@
 // edit different fields of the same object at once without either edit being lost:
 // conflicts are resolved per field, and text merges character by character.
 import * as Y from 'yjs';
+import { NOTE, ZONE, SHAPE_STROKE, LINE_STROKE } from './palette.js';
 
 export const OBJECT_TYPES = ['sticky', 'rect', 'ellipse', 'text', 'connector', 'frame'];
 
 export const DEFAULTS = {
-  sticky: { w: 200, h: 200, fill: '#fff176' },
-  rect: { w: 220, h: 120, fill: '#ffffff', stroke: '#37474f' },
-  ellipse: { w: 180, h: 120, fill: '#ffffff', stroke: '#37474f' },
+  sticky: { w: 200, h: 200, fill: NOTE.yellow },
+  rect: { w: 220, h: 120, fill: '#ffffff', stroke: SHAPE_STROKE },
+  ellipse: { w: 180, h: 120, fill: '#ffffff', stroke: SHAPE_STROKE },
   text: { w: 260, h: 60, fill: 'transparent' },
-  connector: { w: 0, h: 0, stroke: '#37474f' },
-  frame: { w: 800, h: 600, fill: '#f5f5f5' },
+  connector: { w: 0, h: 0, stroke: LINE_STROKE },
+  frame: { w: 800, h: 600, fill: ZONE.white },
 };
 
 const RESERVED = new Set(['id']);

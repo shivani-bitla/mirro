@@ -1,5 +1,11 @@
 import React, { useEffect, useState, useCallback } from 'react';
+import { Group, ListChecks, SearchCheck, Undo2, Workflow } from 'lucide-react';
 import { api } from '../api.js';
+import { Time, plural } from './kit.jsx';
+import { toast } from './overlays.jsx';
+
+const KIND = { cluster: 'Grouped notes', diagram: 'Drew a diagram', summary: 'Summarised the board', critique: 'Reviewed the design' };
+const JOB_STATUS = { queued: 'Waiting', running: 'Working', done: 'Done', failed: 'Failed' };
 
 export default function AIPanel({ boardId, role, store, ctlRef, selection }) {
   const [jobs, setJobs] = useState([]);
@@ -32,53 +38,57 @@ export default function AIPanel({ boardId, role, store, ctlRef, selection }) {
 
   return (
     <div className="panel">
-      <p className="muted small">The facilitator runs in the background. Its results land on the board as a normal edit that everyone sees, and anyone with edit rights can undo them (you can also press Ctrl+Z).</p>
-      <section className="ai-card">
-        <b>Cluster sticky notes into themes</b>
-        <div className="muted small">{stickies.length ? `${stickies.length} selected sticky notes` : `No selection: all ${allStickies} sticky notes`}</div>
-        <button className="primary" disabled={!canEdit} onClick={() => run('cluster', { object_ids: stickies.map((s) => s.id), x: undefined, y: undefined })}>Cluster</button>
-      </section>
-      <section className="ai-card">
-        <b>Text to diagram</b>
-        <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={3} />
-        <button className="primary" disabled={!canEdit || !prompt.trim()} onClick={() => run('diagram', { prompt })}>Draw diagram</button>
-      </section>
-      <section className="ai-card">
-        <b>Summarise the board</b>
-        <div className="muted small">Writes a summary and action items next to your board.</div>
-        <button className="primary" disabled={!canEdit} onClick={() => run('summary', { x: undefined, y: undefined })}>Summarise</button>
-      </section>
-      <section className="ai-card">
-        <b>Critique my system design</b>
-        <div className="muted small">Leaves review comments on your components.</div>
-        <button disabled={role === 'viewer'} onClick={() => run('critique')}>Critique</button>
-      </section>
-      {err && <div className="error small">{err}</div>}
-      {!canEdit && <div className="muted small">You need editor access to run the facilitator.</div>}
+      <p className="muted">Results land on the board for everyone, and anyone who can edit can undo them.</p>
+      {!canEdit && <p className="note">You need edit access to run the facilitator.</p>}
+      <div className="ai-actions">
+        <section>
+          <Group size={20} strokeWidth={1.8} />
+          <div className="who"><b>Group by theme</b><span className="muted small">{stickies.length ? `${plural(stickies.length, 'selected note')}` : allStickies ? `All ${plural(allStickies, 'sticky note')}, or select some first.` : 'Add some sticky notes first.'}</span></div>
+          <button disabled={!canEdit || !allStickies} onClick={() => run('cluster', { object_ids: stickies.map((s) => s.id), x: undefined, y: undefined })}>Group</button>
+        </section>
+        <section>
+          <ListChecks size={20} strokeWidth={1.8} />
+          <div className="who"><b>Summarise</b><span className="muted small">Adds a summary and action items.</span></div>
+          <button disabled={!canEdit} onClick={() => run('summary', { x: undefined, y: undefined })}>Summarise</button>
+        </section>
+        <section>
+          <SearchCheck size={20} strokeWidth={1.8} />
+          <div className="who"><b>Review the design</b><span className="muted small">Comments on each component.</span></div>
+          <button disabled={role === 'viewer'} onClick={() => run('critique')}>Review</button>
+        </section>
+        <section className="ai-draw">
+          <Workflow size={20} strokeWidth={1.8} />
+          <label className="who" htmlFor="ai-prompt"><b>Draw a diagram from text</b></label>
+          <textarea id="ai-prompt" value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={2} />
+          <button className="primary" disabled={!canEdit || !prompt.trim()} onClick={() => run('diagram', { prompt })}>Draw diagram</button>
+        </section>
+      </div>
+      {err && <div className="error">{err}</div>}
 
-      <h4>Jobs</h4>
+      {jobs.length > 0 && <h3>Recent runs</h3>}
       {jobs.slice(0, 8).map((j) => (
-        <div key={j.id} className="job">
-          <div className="row small"><b>{j.kind}</b><span className="muted">{j.user_name}</span><div className="spacer" /><span className={`jstatus ${j.status}`}>{j.status}</span></div>
+        <div key={j.id} className="entry">
+          <div className="entry-head"><b>{KIND[j.kind] || j.kind}</b><span className={`jstatus ${j.status}`}>{JOB_STATUS[j.status] || j.status}</span></div>
           {(j.status === 'running' || j.status === 'queued') && <div className="progress"><div style={{ width: `${j.progress}%` }} /></div>}
-          <div className="muted small">{j.status === 'failed' ? j.error : j.message}{j.result?.engine ? ` · ${j.result.engine}` : ''}</div>
-          {j.kind === 'summary' && j.result?.summary && <div className="small summary">{j.result.summary}</div>}
-          {j.result?.frameId && <button className="link small" onClick={() => ctlRef.current?.focusObject(j.result.frameId)}>Show on board</button>}
+          <div className="muted small">{j.user_name} · <Time at={j.created_at} />{j.result?.engine ? ` · ${j.result.engine === 'heuristic' ? 'built-in rules' : j.result.engine}` : ''}</div>
+          {j.status !== 'done' && <div className="small">{j.status === 'failed' ? j.error : j.message}</div>}
+          {j.kind === 'summary' && j.result?.summary && <p className="summary">{j.result.summary}</p>}
+          {j.result?.frameId && <button className="link" onClick={() => ctlRef.current?.focusObject(j.result.frameId)}>Show on board</button>}
         </div>
       ))}
 
-      <h4>AI edits and restores on this board</h4>
-      {!actions.length && <div className="muted small">None yet.</div>}
+      {actions.length > 0 && <h3>AI edits and restores</h3>}
       {actions.map((a) => (
-        <div key={a.id} className={`job ${a.reverted ? 'reverted' : ''}`}>
-          <div className="small"><b>{a.label}</b></div>
-          <div className="muted small">{a.byName || 'someone'} · {new Date(a.at).toLocaleTimeString()} · {a.created.length} added, {a.updated.length} changed{a.deleted.length ? `, ${a.deleted.length} removed` : ''}</div>
-          {a.reverted ? <div className="muted small">Undone</div> : canEdit && (
-            <button className="small" onClick={() => {
-              const r = store.revertServerAction(a.id);
-              if (r?.fieldsKept) alert(`Undone. ${r.fieldsKept} field(s) that people edited afterwards were kept.`);
-            }}>Undo for everyone</button>
-          )}
+        <div key={a.id} className={`entry ${a.reverted ? 'reverted' : ''}`}>
+          <div className="entry-head"><b>{a.label}</b>
+            {a.reverted ? <span className="muted small">Undone</span> : canEdit && (
+              <button className="link" title="Undo for everyone on the board" onClick={() => {
+                const r = store.revertServerAction(a.id);
+                if (r?.fieldsKept) toast(`Undone. Kept ${plural(r.fieldsKept, 'change')} that people made afterwards.`);
+              }}><Undo2 size={14} />Undo</button>
+            )}
+          </div>
+          <div className="muted small">{a.byName || 'Someone'} · <Time at={a.at} /> · {a.created.length} added, {a.updated.length} changed{a.deleted.length ? `, ${a.deleted.length} removed` : ''}</div>
         </div>
       ))}
     </div>

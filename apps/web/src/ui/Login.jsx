@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { api, auth, ba, startSocial } from '../api.js';
-
-const ICONS = { google: 'G', github: 'GH', facebook: 'f', microsoft: 'M' };
+import { BrandIcon, Logo } from './icons.jsx';
+import LoginScene from './LoginScene.jsx';
 
 export default function Login({ onAuthed, note, error }) {
   const [mode, setMode] = useState('login');
@@ -10,6 +10,7 @@ export default function Login({ onAuthed, note, error }) {
   const [busy, setBusy] = useState(false);
   const [providers, setProviders] = useState([]);
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
+  const isLogin = mode === 'login';
 
   useEffect(() => { api('/auth/providers').then((r) => setProviders(r.providers)).catch(() => {}); }, []);
 
@@ -19,7 +20,7 @@ export default function Login({ onAuthed, note, error }) {
     setErr(null);
     try {
       // Better Auth sets its session cookie; we then trade it for Mirro's token
-      if (mode === 'login') await ba('/sign-in/email', { email: form.email, password: form.password });
+      if (isLogin) await ba('/sign-in/email', { email: form.email, password: form.password });
       else await ba('/sign-up/email', { email: form.email, password: form.password, name: form.name || form.email.split('@')[0] });
       const { token, user } = await api('/auth/token');
       auth.token = token;
@@ -38,29 +39,43 @@ export default function Login({ onAuthed, note, error }) {
 
   return (
     <div className="auth">
-      <form className="card auth-card" onSubmit={submit}>
-        <div className="logo big">Mirro</div>
-        <p className="muted">Infinite whiteboard for retros, brainstorms and system design, with an AI facilitator.</p>
-        {note && <p className="note">{note}</p>}
-        {providers.length > 0 && (
-          <div className="social">
-            {providers.map((p) => (
-              <button type="button" key={p.id} className={`social-btn ${p.id}`} onClick={() => social(p.id)}>
-                <span className="sicon">{ICONS[p.id]}</span> Continue with {p.label}
-              </button>
-            ))}
-            <div className="or"><span>or with email</span></div>
+      <div className="auth-side">
+        <Logo size={28} />
+        <form className="auth-form" onSubmit={submit}>
+          <div>
+            <h1>{isLogin ? 'Sign in to Mirro' : 'Create your account'}</h1>
+            <p className="muted">A shared whiteboard for retros, brainstorms and system design.</p>
           </div>
-        )}
-        {mode === 'register' && <input placeholder="Your name" value={form.name} onChange={set('name')} required />}
-        <input type="email" placeholder="Email" value={form.email} onChange={set('email')} required autoFocus />
-        <input type="password" placeholder="Password (8+ characters)" minLength={8} value={form.password} onChange={set('password')} required />
-        {err && <div className="error">{err}</div>}
-        <button className="primary" disabled={busy}>{mode === 'login' ? 'Sign in' : 'Create account'}</button>
-        <button type="button" className="link" onClick={() => setMode(mode === 'login' ? 'register' : 'login')}>
-          {mode === 'login' ? 'New here? Create an account' : 'Have an account? Sign in'}
-        </button>
-      </form>
+          {note && <p className="note">{note}</p>}
+          {providers.length > 0 && (
+            <>
+              <div className="social">
+                {providers.map((p) => (
+                  <button type="button" key={p.id} aria-label={`Continue with ${p.label}`} onClick={() => social(p.id)}>
+                    <BrandIcon id={p.id} />{p.label}
+                  </button>
+                ))}
+              </div>
+              <div className="or"><span>or use your email</span></div>
+            </>
+          )}
+          {!isLogin && <label className="field">Name<input autoComplete="name" value={form.name} onChange={set('name')} required /></label>}
+          <label className="field">Email<input type="email" autoComplete="email" value={form.email} onChange={set('email')} required autoFocus /></label>
+          <label className="field">Password
+            <input type="password" autoComplete={isLogin ? 'current-password' : 'new-password'} minLength={8} value={form.password} onChange={set('password')} required />
+            {!isLogin && <span className="hint">At least 8 characters</span>}
+          </label>
+          {err && <div className="error" role="alert">{err}</div>}
+          <button className="primary large" disabled={busy}>{busy ? 'One moment…' : isLogin ? 'Sign in' : 'Create account'}</button>
+          <p className="muted switch">
+            {isLogin ? 'New to Mirro?' : 'Already have an account?'}{' '}
+            <button type="button" className="link" onClick={() => { setErr(null); setMode(isLogin ? 'register' : 'login'); }}>
+              {isLogin ? 'Create an account' : 'Sign in'}
+            </button>
+          </p>
+        </form>
+      </div>
+      <LoginScene />
     </div>
   );
 }

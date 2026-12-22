@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
+import { AtSign, Bell, Reply } from 'lucide-react';
 import { api } from '../api.js';
 import { go } from '../App.jsx';
+import { Menu, timeAgo } from './kit.jsx';
 
 export default function Notifications() {
   const [data, setData] = useState({ notifications: [], unread: 0 });
-  const [open, setOpen] = useState(false);
   useEffect(() => {
     let alive = true;
     const load = () => api('/notifications').then((d) => alive && setData(d)).catch(() => {});
@@ -16,27 +17,29 @@ export default function Notifications() {
     await api('/notifications/read', { method: 'POST', body: {} });
     setData({ ...data, unread: 0, notifications: data.notifications.map((n) => ({ ...n, read_at: n.read_at || new Date().toISOString() })) });
   };
+  const openItem = (n) => {
+    api('/notifications/read', { method: 'POST', body: { ids: [n.id] } });
+    if (!n.read_at) setData({ unread: data.unread - 1, notifications: data.notifications.map((x) => (x.id === n.id ? { ...x, read_at: new Date().toISOString() } : x)) });
+    go(`/b/${n.board_id}${n.object_id ? `?focus=${n.object_id}` : ''}`);
+  };
   return (
-    <div className="notif">
-      <button className="icon-btn" title="Notifications" onClick={() => setOpen(!open)}>
-        🔔{data.unread > 0 && <span className="badge">{data.unread}</span>}
+    <Menu className="notif-pop" trigger={(p) => (
+      <button {...p} type="button" className="icon-btn" title="Notifications" aria-label={data.unread ? `Notifications, ${data.unread} unread` : 'Notifications'}>
+        <Bell size={18} />{data.unread > 0 && <span className="badge">{data.unread}</span>}
       </button>
-      {open && (
-        <div className="popover notif-pop">
-          <div className="row"><b>Notifications</b><div className="spacer" /><button className="link" onClick={markAll}>Mark all read</button></div>
-          {!data.notifications.length && <div className="muted">Nothing yet. You'll be notified when someone @mentions you or replies.</div>}
+    )}>
+      {(close) => (
+        <>
+          <div className="pop-head"><b>Notifications</b>{data.unread > 0 && <button type="button" className="link" onClick={markAll}>Mark all as read</button>}</div>
+          {!data.notifications.length && <p className="muted pop-empty">Nothing yet. You'll hear about it here when someone mentions you or replies.</p>}
           {data.notifications.map((n) => (
-            <button key={n.id} className={`notif-item ${n.read_at ? '' : 'unread'}`} onClick={() => {
-              setOpen(false);
-              api('/notifications/read', { method: 'POST', body: { ids: [n.id] } });
-              go(`/b/${n.board_id}${n.object_id ? `?focus=${n.object_id}` : ''}`);
-            }}>
-              <div>{n.body}</div>
-              <div className="muted small">{n.board_title} · {new Date(n.created_at).toLocaleString()}</div>
+            <button type="button" key={n.id} className={`notif-item ${n.read_at ? '' : 'unread'}`} onClick={() => { close(); openItem(n); }}>
+              <span className="notif-kind">{n.kind === 'mention' ? <AtSign size={16} /> : <Reply size={16} />}</span>
+              <span className="who"><span>{n.body}</span><span className="muted small">{n.board_title} · {timeAgo(n.created_at)}</span></span>
             </button>
           ))}
-        </div>
+        </>
       )}
-    </div>
+    </Menu>
   );
 }
