@@ -1,5 +1,6 @@
 // Pure layout helpers that turn AI output into a change set (see actions.js).
 // Kept free of any model or network code so they can be unit-tested.
+import { NOTE, ZONE, SHAPE_STROKE, LINE_STROKE } from './palette.js';
 
 export function bounds(objs) {
   if (!objs.length) return { x: 0, y: 0, w: 0, h: 0 };
@@ -13,7 +14,7 @@ export function bounds(objs) {
   return { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
 }
 
-const THEME_COLORS = ['#e3f2fd', '#fce4ec', '#e8f5e9', '#fff3e0', '#ede7f6', '#e0f7fa', '#f9fbe7', '#efebe9'];
+const THEME_COLORS = [ZONE.blue, ZONE.pink, ZONE.green, ZONE.orange, ZONE.purple, ZONE.cyan, ZONE.yellow, ZONE.grey];
 
 /**
  * themes: [{ label, noteIds }] ; notes: the sticky objects being clustered.
@@ -52,14 +53,14 @@ export function clusterChange(themes, notes, origin) {
 }
 
 const KIND_STYLE = {
-  client: { type: 'rect', fill: '#e3f2fd' },
-  service: { type: 'rect', fill: '#ffffff' },
-  gateway: { type: 'rect', fill: '#ede7f6' },
-  database: { type: 'ellipse', fill: '#e8f5e9' },
-  cache: { type: 'ellipse', fill: '#fff3e0' },
-  queue: { type: 'rect', fill: '#fce4ec' },
-  storage: { type: 'ellipse', fill: '#e0f7fa' },
-  external: { type: 'rect', fill: '#f5f5f5' },
+  client: { type: 'rect', fill: ZONE.blue },
+  service: { type: 'rect', fill: ZONE.white },
+  gateway: { type: 'rect', fill: ZONE.purple },
+  database: { type: 'ellipse', fill: ZONE.green },
+  cache: { type: 'ellipse', fill: ZONE.orange },
+  queue: { type: 'rect', fill: ZONE.pink },
+  storage: { type: 'ellipse', fill: ZONE.cyan },
+  external: { type: 'rect', fill: ZONE.grey },
 };
 
 /**
@@ -102,21 +103,21 @@ export function diagramChange({ title, nodes, edges }, at = { x: 0, y: 0 }) {
   const frameW = pad * 2 + colsUsed * W + (colsUsed - 1) * GX;
   const frameH = header + pad + maxRows * H + (maxRows - 1) * GY;
   const change = { create: [] };
-  change.create.push({ ref: 'frame', type: 'frame', x: at.x, y: at.y, w: frameW, h: frameH, text: title || 'Diagram', fill: '#fafafa', z: -1e12 });
+  change.create.push({ ref: 'frame', type: 'frame', x: at.x, y: at.y, w: frameW, h: frameH, text: title || 'Diagram', fill: ZONE.white, z: -1e12 });
   layers.forEach((layer, c) => {
     if (!layer) return;
     const offset = ((maxRows - layer.length) * (H + GY)) / 2;
     layer.forEach((n, r) => {
       const st = KIND_STYLE[n.kind] || KIND_STYLE.service;
       change.create.push({
-        ref: `n:${n.id}`, type: st.type, fill: st.fill, stroke: '#37474f',
+        ref: `n:${n.id}`, type: st.type, fill: st.fill, stroke: SHAPE_STROKE,
         x: at.x + pad + c * (W + GX), y: at.y + header + offset + r * (H + GY), w: W, h: H,
         text: n.label, kind: n.kind || 'service',
       });
     });
   });
   es.forEach((e) => {
-    change.create.push({ type: 'connector', from: `n:${e.from}`, to: `n:${e.to}`, text: e.label || '', stroke: '#455a64' });
+    change.create.push({ type: 'connector', from: `n:${e.from}`, to: `n:${e.to}`, text: e.label || '', stroke: LINE_STROKE });
   });
   return change;
 }
@@ -130,7 +131,7 @@ export function summaryChange({ summary, actionItems = [], themes = [] }, at) {
   const rows = Math.ceil(actionItems.length / cols);
   const h = 60 + textH + (rows ? 50 + rows * (sh + gap) : 0) + 20;
   const change = { create: [] };
-  change.create.push({ ref: 'frame', type: 'frame', x: at.x, y: at.y, w: W, h, text: 'Board summary', fill: '#f3f6fb', z: -1e12 });
+  change.create.push({ ref: 'frame', type: 'frame', x: at.x, y: at.y, w: W, h, text: 'Board summary', fill: ZONE.white, z: -1e12 });
   change.create.push({ type: 'text', x: at.x + 30, y: at.y + 60, w: W - 60, h: textH, text: lines, fontSize: 18 });
   if (actionItems.length) {
     change.create.push({ type: 'text', x: at.x + 30, y: at.y + 60 + textH, w: 300, h: 40, text: 'Action items', fontSize: 22 });
@@ -139,7 +140,7 @@ export function summaryChange({ summary, actionItems = [], themes = [] }, at) {
     const c = i % cols, r = Math.floor(i / cols);
     const label = a.owner ? `${a.text}\n— ${a.owner}` : a.text;
     change.create.push({
-      type: 'sticky', fill: '#ffcc80', w: sw, h: sh, text: label,
+      type: 'sticky', fill: NOTE.orange, w: sw, h: sh, text: label,
       x: at.x + 30 + c * (sw + gap), y: at.y + 60 + textH + 50 + r * (sh + gap),
     });
   });

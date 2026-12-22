@@ -13,6 +13,15 @@ An infinite, multiplayer whiteboard for retros, brainstorms and system design se
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for how it works (conflict resolution, storage, undoable AI edits) and [DEPLOY.md](DEPLOY.md) to run it on Railway.
 
+## Screens
+
+| | |
+|---|---|
+| ![Board with live cursors and comments](docs/screens/board.png) | ![AI facilitator with a generated diagram](docs/screens/ai-facilitator.png) |
+| ![Boards page](docs/screens/boards.png) | ![Sign-in page](docs/screens/sign-in.png) |
+
+[DESIGN.md](DESIGN.md) explains the colours, type, spacing and buttons, with the reason for each.
+
 ## Run locally
 
 Requirements: Node 20+, Postgres 14+, Redis (optional with one sync instance).
