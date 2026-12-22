@@ -182,6 +182,25 @@ d('Mirro stack', () => {
     expect((await http('POST', `/api/share/${link.token}/join`, u)).status).toBe(404);
   });
 
+  it('limits password guessing per account, whatever address the caller claims', async () => {
+    const [victim, other] = ['victim', 'other'].map((n) => `${n}${Date.now()}@t.io`);
+    for (const email of [victim, other]) await http('POST', '/api/auth/register', null, { email, password: 'password12' });
+    const signIn = (email, password, i) => fetch(`${base}/api/ba/sign-in/email`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'http://localhost:4000', 'x-real-ip': `203.0.113.${i}` },
+      body: JSON.stringify({ email, password }),
+    }).then((r) => r.status);
+    // a successful sign-in clears earlier mistakes
+    expect(await signIn(victim, 'wrong-password', 200)).toBe(401);
+    expect(await signIn(victim, 'password12', 201)).toBe(200);
+    const guesses = await Promise.all(Array.from({ length: 25 }, (_, i) => signIn(victim, `wrong-guess-${i}`, i)));
+    expect(guesses.filter((c) => c === 401)).toHaveLength(20);
+    expect(guesses.filter((c) => c === 429)).toHaveLength(5);
+    // the JSON login shares the limit, and other accounts are unaffected
+    expect((await http('POST', '/api/auth/login', null, { email: victim, password: 'password12' })).status).toBe(429);
+    expect((await http('POST', '/api/auth/login', null, { email: other, password: 'password12' })).status).toBe(200);
+  });
+
   it('Better Auth: cookie sign-up becomes a Mirro user, providers switch on by env, accounts can be linked', async () => {
     const email = `ba${Date.now()}@t.io`;
     const hdr = { 'content-type': 'application/json', origin: base };

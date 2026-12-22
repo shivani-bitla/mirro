@@ -122,7 +122,7 @@ browser ── live-editing WebSocket (/sync) ───────────>
 
 Preview deployments have their own addresses, so signing in on one fails until its address is added to `TRUSTED_ORIGINS` on the api (comma-separated).
 
-Sign-in attempts are limited per visitor using the `x-real-ip` header, which Vercel sets. Someone calling the backend's own address directly can set that header themselves and get around the limit.
+Sign-in attempts are limited per visitor using the `x-real-ip` header, which Vercel sets. Someone calling the backend's own address directly can forge that header, so attempts are also limited per account: 20 in 15 minutes, reset by a successful sign-in.
 
 ## Keeping it up until the deadline
 
