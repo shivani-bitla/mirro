@@ -69,7 +69,13 @@ export function authOptions(pool, { onUserCreated, env = process.env } = {}) {
         },
       },
     },
-    advanced: { useSecureCookies: baseURL.startsWith('https://') },
+    advanced: {
+      useSecureCookies: baseURL.startsWith('https://'),
+      // Sign-in attempts are limited per visitor address. Behind Vercel, x-forwarded-for
+      // ends up holding Vercel's address, so everyone would share one limit; Vercel puts
+      // the visitor's own address in x-real-ip.
+      ipAddress: { ipAddressHeaders: ['x-real-ip', 'x-forwarded-for'] },
+    },
   };
 }
 

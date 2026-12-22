@@ -1,8 +1,10 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { backendOrigin } from '../../scripts/backend-origin.mjs';
 
 export default defineConfig({
   plugins: [react()],
+  define: { 'import.meta.env.BACKEND_ORIGIN': JSON.stringify(backendOrigin()) },
   server: {
     port: 5173,
     proxy: {
