@@ -217,7 +217,11 @@ export class Room {
 
   /** Close every socket of a user (e.g. after their role changed) so they reconnect with fresh rights. */
   kickUser(userId) {
-    for (const [ws, c] of this.conns) if (c.user.id === userId) ws.close(4001, 'permissions changed');
+    for (const [ws, c] of this.conns) {
+      if (c.user.id !== userId) continue;
+      this.removeConn(ws); // stop listening now, even if the client ignores the close
+      ws.close(4001, 'permissions changed');
+    }
   }
 }
 

@@ -106,7 +106,7 @@ Per-user undo in general is `Y.UndoManager` with `trackedOrigins = {LOCAL}`: it 
 Roles: `owner > editor > commenter > viewer`. A user's role on a board is the stronger of their board membership and their workspace membership (`resolveRole`).
 
 - **HTTP**: every board route declares the minimum role (`requireBoardRole`). Non-members get 404 rather than 403, so board ids can't be probed.
-- **WebSocket**: the sync server checks the JWT and role on upgrade. For viewers and commenters it drops every sync message except step 1 (a read request), so a modified client still can't write (tested by sending raw Yjs updates from a viewer browser). Changing someone's role closes their sockets (`/internal/.../kick`), and they reconnect with the new rights.
+- **WebSocket**: the sync server checks the JWT and role on upgrade. For viewers and commenters it drops every sync message except step 1 (a read request), so a modified client still can't write (tested by sending raw Yjs updates from a viewer browser). Changing someone's board or workspace role, or removing them, closes their sockets on every sync instance (`/internal/kick`); they reconnect with the new rights, or are refused.
 - **Share links** carry a role (editor, commenter, viewer), can be revoked, and never downgrade an existing member.
 
 ## Scaling realtime across instances (bonus)

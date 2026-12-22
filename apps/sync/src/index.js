@@ -114,6 +114,11 @@ async function handleHttp(req, res, { rooms, pool, instanceId }) {
   if (!url.pathname.startsWith('/internal/')) return json(res, 404, { error: 'not_found' });
   if (req.headers['x-internal-token'] !== INTERNAL_TOKEN) return json(res, 401, { error: 'unauthorized' });
 
+  if (url.pathname === '/internal/kick' && req.method === 'POST') {
+    const { userId } = await readBody(req);
+    for (const room of rooms.rooms.values()) room.kickUser(userId);
+    return json(res, 200, { ok: true });
+  }
   const m = url.pathname.match(/^\/internal\/boards\/([A-Za-z0-9_-]+)(\/.*)?$/);
   if (!m) return json(res, 404, { error: 'not_found' });
   const [, boardId, rest = ''] = m;
@@ -184,11 +189,6 @@ async function handleHttp(req, res, { rooms, pool, instanceId }) {
     await rooms.persistence.flush();
     const r = await rooms.persistence.compact(boardId);
     return json(res, 200, { compacted: r });
-  }
-  if (rest === '/kick' && method === 'POST') {
-    const body = await readBody(req);
-    room.kickUser(body.userId);
-    return json(res, 200, { ok: true });
   }
   return json(res, 404, { error: 'not_found' });
 }

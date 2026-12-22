@@ -1,7 +1,7 @@
 import express from 'express';
 import crypto from 'node:crypto';
 import { ROLES, roleAtLeast } from '@mirro/shared';
-import { wrap, HttpError, id, requireBoardRole, sync } from '../lib.js';
+import { wrap, HttpError, id, requireBoardRole, sync, disconnectUser } from '../lib.js';
 import { createWorkspace } from './auth.js';
 
 export async function createBoard(pool, { workspaceId, userId, title }) {
@@ -51,6 +51,7 @@ export default function boardRoutes(pool) {
     await pool.query(
       `INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1,$2,$3)
        ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = EXCLUDED.role`, [req.params.wid, rows[0].id, role]);
+    disconnectUser(rows[0].id);
     res.status(201).json({ ok: true });
   }));
 
@@ -122,14 +123,14 @@ export default function boardRoutes(pool) {
       `INSERT INTO board_members (board_id, user_id, role) VALUES ($1,$2,$3)
        ON CONFLICT (board_id, user_id) DO UPDATE SET role = EXCLUDED.role`, [req.params.boardId, rows[0].id, role]);
     // make open sockets reconnect with their new rights
-    sync('POST', `/internal/boards/${req.params.boardId}/kick`, { userId: rows[0].id }).catch(() => {});
+    disconnectUser(rows[0].id);
     res.status(201).json({ ok: true });
   }));
 
   r.delete('/boards/:boardId/members/:userId', requireBoardRole(pool, 'owner'), wrap(async (req, res) => {
     if (req.params.userId === req.user.id) throw new HttpError(400, 'cannot_remove_self');
     await pool.query('DELETE FROM board_members WHERE board_id = $1 AND user_id = $2', [req.params.boardId, req.params.userId]);
-    sync('POST', `/internal/boards/${req.params.boardId}/kick`, { userId: req.params.userId }).catch(() => {});
+    disconnectUser(req.params.userId);
     res.json({ ok: true });
   }));
 

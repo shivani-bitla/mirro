@@ -140,6 +140,38 @@ d('Mirro stack', () => {
     expect((await http('GET', `/api/boards/${s.board_id}/objects`, s.owner_token)).body.objects.length).toBe(n);
   });
 
+  it('lowering a role or removing someone cuts off their open boards on every sync instance', async () => {
+    const t = (await http('POST', '/api/eval/session')).body;
+    const B = `/api/boards/${t.board_id}`;
+    const W = `/api/workspaces/${(await http('GET', B, t.owner_token)).body.board.workspace_id}`;
+    const email = `z${Date.now()}@t.io`;
+    const u = (await http('POST', '/api/auth/register', null, { email, password: 'secret12', name: 'Zed' })).body;
+    const setRole = (path, role) => http('POST', `${path}/members`, t.owner_token, { email, role });
+    const serverSockets = () => [syncA, syncB].flatMap((x) => [...(x.rooms.rooms.get(t.board_id)?.conns || [])]).filter(([, c]) => c.user.name === 'Zed');
+
+    const changes = {
+      'board role lowered': [() => setRole(B, 'editor'), () => setRole(B, 'viewer')],
+      'removed from board': [() => setRole(B, 'editor'), async () => http('DELETE', `${B}/members/${(await http('GET', `${B}/members`, t.owner_token)).body.members.find((m) => m.name === 'Zed').id}`, t.owner_token)],
+      'workspace role lowered': [() => setRole(W, 'editor'), () => setRole(W, 'viewer')],
+    };
+    for (const [name, [allow, restrict]] of Object.entries(changes)) {
+      await allow();
+      const conns = await Promise.all([syncA, syncB].map((x) => connect(x.port, t.board_id, u.token)));
+      const before = (await http('GET', `${B}/objects`, t.owner_token)).body.objects.length;
+      // the worst client: it ignores the close and keeps sending
+      const old = serverSockets();
+      expect(old.map(([, c]) => c.readOnly), name).toEqual([false, false]);
+      const codes = old.map(([ws]) => new Promise((resolve) => { ws.close = resolve; }));
+      await restrict();
+      expect(await Promise.all(codes), name).toEqual([4001, 4001]);
+      conns.forEach(({ doc }) => doc.getMap('objects').set(`late-${doc.clientID}`, new Y.Map()));
+      await new Promise((r) => setTimeout(r, 300));
+      expect((await http('GET', `${B}/objects`, t.owner_token)).body.objects.length, name).toBe(before);
+      conns.forEach(({ p }) => p.destroy());
+      old.forEach(([ws]) => ws.terminate());
+    }
+  });
+
   it('persists: snapshot + update log reloads to the same state after compaction and restart of the room', async () => {
     const live = (await http('GET', `/api/boards/${s.board_id}/objects`, s.owner_token)).body.objects;
     providers.splice(0).forEach((p) => p.destroy());
