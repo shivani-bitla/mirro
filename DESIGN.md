@@ -4,7 +4,7 @@ What the interface looks like and why. The values live in two files: the CSS var
 
 ## The idea
 
-People come to Mirro to look at a board, so the board is the only colourful thing on the screen. Everything around it is white, warm grey and near-black, with one blue for the thing you are most likely to do next.
+People come to Mirro to look at a board, so while a board is open it is the only colourful thing on the screen. Everything around it is white, warm grey and near-black, with one blue for the thing you are most likely to do next.
 
 ![A retro board with two other people on it](docs/screens/board.png)
 
@@ -15,6 +15,7 @@ People come to Mirro to look at a board, so the board is the only colourful thin
 | `--ink` | `#15171c` | Text, icons | Softer than pure black, still 11:1 or better on every sticky note colour |
 | `--muted` | `#5c616c` | Secondary text | 6.2:1 on white and 5.6:1 on the canvas, so it is quiet but readable |
 | `--ground` | `#f4f4f1` | Canvas, sidebar | A warm grey, so white shapes and frames stand out without a heavy border |
+| `--sky` | `#e6edfc` | Behind the boards and account pages | The plain part of the background picture. Secondary text on it is still 5.3:1 |
 | `--accent` | `#2447f0` | Main button, selected tool, selection box, focus ring | At least 4:1 against every note colour, so a selection is always visible |
 | `--danger`, `--good`, `--warn` | red, green, amber | Errors, badges and job status | Only for status, and always next to a word, so colour is never the only signal |
 | Yellow `#ffc531` | | Logo and workspace initial | The sticky-note colour, used as the brand's second colour |
@@ -42,7 +43,7 @@ Numbers that change in place, such as the zoom level, use equal-width digits so 
 
 - Gaps are mostly 8, 12, 16 or 24 px. Related things sit closer together than unrelated ones, which does most of the grouping without boxes.
 - Corners: 8 px on controls, 12 to 14 px on panels and dialogs, 3 px on sticky notes because paper has nearly square corners.
-- A shadow means "this floats above the board" (toolbar, zoom, menus, dialogs). Things that are fixed in place get a thin line instead.
+- A shadow means "this floats above what is behind it" (toolbar, zoom, menus, dialogs, and cards on the background picture). Things that are fixed in place get a thin line instead.
 
 ## Buttons
 
@@ -56,6 +57,7 @@ Numbers that change in place, such as the zoom level, use equal-width digits so 
 
 - **The toolbar floats and the side panel closes**, so the board can use nearly the whole window.
 - **Board cards show the real board.** The preview uses the same drawing code as the canvas and only loads when the card scrolls into view.
+- **The boards and account pages have a background picture; the board doesn't.** The picture is sticky notes in paler versions of the board's colours, kept to the bottom edge. Text you need to read sits on white cards or on the plain blue above the notes. It is one 4 KB SVG (`apps/web/src/assets/background.svg`), so it stays sharp on any screen. Behind a real board it would get mixed up with people's own notes.
 - **Dialogs are the browser's own `<dialog>` element**, restyled. The browser handles focus, Escape and the background, and canvas shortcuts are off while one is open, so pressing Delete in a text box can't delete part of the board.
 - **A board opens fitted to the screen** the first time, and where you left it after that.
 - **Note shadows are three faint rectangles**, not a real blur, because a blur is slow when 2,000 notes are on screen. Below 22% zoom, notes drop the shadow and show text as grey bars.
