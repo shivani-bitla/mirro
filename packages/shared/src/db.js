@@ -21,5 +21,6 @@ export async function migrate(pool) {
 export function poolConfig() {
   const url = process.env.DATABASE_URL || 'postgres://mirro:mirro@localhost:5432/mirro';
   const ssl = /sslmode=require/.test(url) || process.env.PGSSL === '1' ? { rejectUnauthorized: false } : undefined;
-  return { connectionString: url, ssl, max: Number(process.env.PG_POOL_MAX || 10) };
+  // without a timeout, a service that boots while Postgres is moving hangs instead of restarting
+  return { connectionString: url, ssl, max: Number(process.env.PG_POOL_MAX || 10), connectionTimeoutMillis: 10_000 };
 }
