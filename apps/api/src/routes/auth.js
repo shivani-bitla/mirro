@@ -75,7 +75,8 @@ export default function authRoutes(pool, auth, authApi) {
     let out;
     try {
       out = await authApi.signInEmail({ body: { email: email || '', password: password || '' } });
-    } catch {
+    } catch (e) {
+      if (e.statusCode === 429) throw new HttpError(429, 'too_many_attempts', e.body?.message);
       throw new HttpError(401, 'invalid_credentials', 'Wrong email or password');
     }
     const user = await ensureMirroUser(pool, out.user);
