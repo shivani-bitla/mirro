@@ -30,3 +30,25 @@ jobs:
           npx playwright test
       - if: failure()
         run: cat stack.log || true
+
+  # builds the image and runs the whole stack the way it is hosted
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: docker compose up --build --detach
+      - name: Wait until it answers
+        run: timeout 60 sh -c 'until curl -fsS http://localhost:4000/api/health; do sleep 1; done'
+      - run: node tests/load/eval-load.js 400 40
+      - name: Secrets are generated and survive a restart
+        run: |
+          token=$(curl -fsS -X POST http://localhost:4000/api/eval/session | tee session.json | jq -r .owner_token)
+          board=$(jq -r .board_id session.json)
+          docker compose down && docker compose up --detach
+          timeout 60 sh -c 'until curl -fsS http://localhost:4000/api/health; do sleep 1; done'
+          curl -fsS -H "Authorization: Bearer $token" "http://localhost:4000/api/boards/$board/objects"
+          docker compose logs api | grep 'using generated secrets'
+      - if: failure()
+        run: docker compose logs

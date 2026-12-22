@@ -1,22 +1,29 @@
 # Full stack with TWO sync instances fanning out over Redis.
 #   docker compose up --build   ->  http://localhost:4000
+# Settings come from a .env file next to this one; every one of them is optional.
+# See DEPLOY.md to host this on your own computer with a public address.
 services:
   postgres:
     image: postgres:16
+    restart: unless-stopped
     environment: { POSTGRES_USER: mirro, POSTGRES_PASSWORD: mirro, POSTGRES_DB: mirro }
     volumes: [pgdata:/var/lib/postgresql/data]
     healthcheck: { test: ["CMD-SHELL", "pg_isready -U mirro"], interval: 2s, retries: 30 }
   redis:
     image: redis:7
+    restart: unless-stopped
   sync-a: &sync
     build: .
+    restart: unless-stopped
     environment: &env
       MIRRO_SERVICE: sync
       PORT: "4001"
       DATABASE_URL: postgres://mirro:mirro@postgres:5432/mirro
       REDIS_URL: redis://redis:6379
-      JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me}
-      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-dev-internal-token}
+      # left empty, these are generated on first boot and kept in Postgres
+      JWT_SECRET: ${JWT_SECRET:-}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-}
       INSTANCE_ID: sync-a
     depends_on: { postgres: { condition: service_healthy }, redis: { condition: service_started } }
   sync-b:
@@ -26,21 +33,35 @@ services:
       INSTANCE_ID: sync-b
   api:
     build: .
-    ports: ["4000:4000"]
+    restart: unless-stopped
+    # reachable from this computer only; a tunnel or proxy makes it public
+    ports: ["127.0.0.1:4000:4000"]
     environment:
       <<: *env
       MIRRO_SERVICE: api
       PORT: "4000"
-      EVAL_HOOKS: "1"
+      EVAL_HOOKS: ${EVAL_HOOKS:-1}
       SYNC_INTERNAL_URLS: http://sync-a:4001,http://sync-b:4001
+      BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://localhost:4000}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      FACEBOOK_CLIENT_ID: ${FACEBOOK_CLIENT_ID:-}
+      FACEBOOK_CLIENT_SECRET: ${FACEBOOK_CLIENT_SECRET:-}
+      MICROSOFT_CLIENT_ID: ${MICROSOFT_CLIENT_ID:-}
+      MICROSOFT_CLIENT_SECRET: ${MICROSOFT_CLIENT_SECRET:-}
+      MICROSOFT_TENANT_ID: ${MICROSOFT_TENANT_ID:-common}
     depends_on: [sync-a, sync-b]
   worker:
     build: .
+    restart: unless-stopped
     environment:
       <<: *env
       MIRRO_SERVICE: worker
       SYNC_INTERNAL_URLS: http://sync-a:4001,http://sync-b:4001
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-claude-opus-5-5}
     depends_on: [sync-a, sync-b]
 volumes:
   pgdata:
