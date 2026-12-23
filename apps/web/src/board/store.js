@@ -6,7 +6,7 @@ import { IndexeddbPersistence } from 'y-indexeddb';
 import {
   objectToJSON, createObject, updateObject, deleteObjects, newId, revertAction, getActionsMap, listActions,
 } from '@mirro/shared';
-import { syncUrl } from '../api.js';
+import { syncUrl, deviceId } from '../api.js';
 
 export const LOCAL = 'local-user'; // origin of this browser's own edits (the only ones it can undo)
 
@@ -46,7 +46,7 @@ export class BoardStore {
     });
 
     this.provider = new WebsocketProvider(syncUrl(), boardId, this.doc, {
-      params: { token },
+      params: { token, device: deviceId() },
       maxBackoffTime: 4000,
       resyncInterval: 20000,
     });
