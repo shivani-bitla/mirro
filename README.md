@@ -81,6 +81,7 @@ node tests/load/eval-load.js 1000 50   # 1,000 concurrent REST writes from sever
 | Suite | What it proves |
 |---|---|
 | `tests/e2e/update.spec.mjs` | A tab left open across a deploy, whose old code can no longer connect, loads the new version by itself and sends the edits made while it was stuck. |
+| `tests/e2e/signup-queue.spec.mjs`, `tests/unit/signUpQueue.test.js` | A crowd signing up from one network: 30 go straight in, the rest see their place in line and are let in one after another, in order. |
 | `tests/unit/crdt.test.js` | Field-level merges, same-field convergence, character-level text merge, offline creates, delete vs. edit, AI apply/revert (including keeping later human edits), restore as an undoable forward diff. |
 | `tests/unit/devices.test.js` | What a device is missing: nothing, only the latest changes, or a deletion. |
 | `tests/integration/stack.test.js` | Real Postgres and Redis with **two sync instances**: role matrix, 120 concurrent REST writes visible on both instances, read-only sockets can't write, snapshot compaction and reload, version restore and undo, mentions and reply notifications, async AI jobs, share links and their expiry, ownership handover, removing someone from a workspace, device tracking (offline, stalled, returning and removed devices). |

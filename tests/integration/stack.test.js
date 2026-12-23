@@ -104,22 +104,31 @@ d('Mirro stack', () => {
     expect(codes).toEqual(Array(8).fill(401));
   });
 
-  it('lets a group on one network sign up and sign in at once, and still limits sign-in there', async () => {
+  it('lets a group on one network sign up at once, queues the rest, and still limits sign-in there', async () => {
     // Better Auth only limits in production, so this uses the api's own options with the limit on
     const { betterAuth } = await import(createRequire(new URL('../../apps/api/src/index.js', import.meta.url)).resolve('better-auth'));
     const { authOptions } = await import('../../apps/api/src/betterAuth.js');
     const options = authOptions(api.pool);
     const auth = betterAuth({ ...options, rateLimit: { ...options.rateLimit, enabled: true } });
-    const post = (path, body) => auth.handler(new Request(`${options.baseURL}/api/ba${path}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', origin: options.baseURL, 'x-vercel-forwarded-for': '192.0.2.77' },
-      body: JSON.stringify(body),
-    })).then((r) => r.status);
-    const people = Array.from({ length: 12 }, (_, i) => ({ name: `Guest ${i}`, email: `guest${i}-${Date.now()}@t.io`, password: 'password12' }));
-    expect(await Promise.all(people.map((p) => post('/sign-up/email', p)))).toEqual(Array(12).fill(200));
-    const signIns = await Promise.all(people.map(({ email, password }) => post('/sign-in/email', { email, password })));
-    expect(signIns.filter((c) => c === 200)).toHaveLength(10);
-    expect(signIns.filter((c) => c === 429)).toHaveLength(2);
+    const post = async (path, body, headers) => {
+      const r = await auth.handler(new Request(`${options.baseURL}/api/ba${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: options.baseURL, 'x-vercel-forwarded-for': '192.0.2.77', ...headers },
+        body: JSON.stringify(body),
+      }));
+      return { status: r.status, ...(await r.json()) };
+    };
+    const people = Array.from({ length: 33 }, (_, i) => ({ name: `Guest ${i}`, email: `guest${i}-${Date.now()}@t.io`, password: 'password12' }));
+    const first = await Promise.all(people.map((p) => post('/sign-up/email', p)));
+    expect(first.filter((r) => r.status === 200)).toHaveLength(30);
+    const line = first.map((r, i) => ({ ...r, person: people[i] })).filter((r) => r.status === 429);
+    expect(line.map((r) => r.queue.place)).toEqual([1, 2, 3]);
+    // everyone in line gets in by asking again with their ticket
+    await Promise.all(line.map((r) => until(async () => (await post('/sign-up/email', r.person, { 'x-queue-ticket': r.queue.ticket })).status === 200)));
+
+    const signIns = await Promise.all(people.slice(0, 12).map(({ email, password }) => post('/sign-in/email', { email, password })));
+    expect(signIns.filter((r) => r.status === 200)).toHaveLength(10);
+    expect(signIns.filter((r) => r.status === 429)).toHaveLength(2);
   });
 
   it('enforces roles on the server', async () => {

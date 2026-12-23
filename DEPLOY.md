@@ -137,7 +137,7 @@ Preview deployments have their own addresses, so signing in on one fails until i
 
 Sign-in attempts are limited per visitor using the `x-vercel-forwarded-for` header, which Vercel sets (then `x-real-ip`, which Railway overwrites with Vercel's address). Someone calling the backend's own address directly can forge the Vercel header, so attempts are also limited per account: 20 in 15 minutes, reset by a successful sign-in.
 
-Everyone on one network shares an address, so each address gets 30 sign-ups and 10 sign-ins in 10 seconds, enough for a group to join together.
+Everyone on one network shares an address, so each address gets 30 sign-ups and 10 sign-ins in 10 seconds, enough for a group to join together. Further sign-ups wait in line, up to 100 per address, and are let in two a second; the sign-up page shows each person their place. The line is kept in the api's memory, so restarting the api empties it.
 
 ## Keeping it up until the deadline
 
