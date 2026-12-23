@@ -1,5 +1,5 @@
 // The microphone controls: one for every text box, and the board's own.
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Circle, Mic, Square, StickyNote, Type } from 'lucide-react';
 import { DEFAULTS } from '@mirro/shared';
 import { STICKY_COLORS } from '../board/controller.js';
@@ -27,6 +27,12 @@ export function MicButton({ box, replace, label, autoStart }) {
       <Mic size={16} />{label && <>{on ? 'Stop' : label}<kbd>{VOICE_KEY}</kbd></>}
     </button>
   );
+}
+
+/** The one under the text box that is open on the canvas. */
+export function EditorMic({ editor, spot }) {
+  const box = useMemo(() => ({ current: editor }), [editor]);
+  return <div className="editor-mic floating" style={spot}><MicButton box={box} label="Speak" /></div>;
 }
 
 const KINDS = [

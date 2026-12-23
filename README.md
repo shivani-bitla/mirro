@@ -84,9 +84,9 @@ node tests/load/eval-load.js 1000 50   # 1,000 concurrent REST writes from sever
 | `tests/unit/crdt.test.js` | Field-level merges, same-field convergence, character-level text merge, offline creates, delete vs. edit, AI apply/revert (including keeping later human edits), restore as an undoable forward diff. |
 | `tests/unit/devices.test.js` | What a device is missing: nothing, only the latest changes, or a deletion. |
 | `tests/integration/stack.test.js` | Real Postgres and Redis with **two sync instances**: role matrix, 120 concurrent REST writes visible on both instances, read-only sockets can't write, snapshot compaction and reload, version restore and undo, mentions and reply notifications, async AI jobs, share links and their expiry, ownership handover, removing someone from a workspace, device tracking (offline, stalled, returning and removed devices). |
-| `tests/e2e/voice.spec.mjs` | Voice typing with a simulated speech service: new notes and shapes, text inside objects, comments, the AI prompt and dialogs, one microphone at a time, undo by sentence, and what happens when it is refused, silent or missing. |
 | `tests/e2e/ownership.spec.mjs` | Handing over a board and a workspace, and removing someone, with the other person's open board following at once. |
 | `tests/e2e/realtime.spec.mjs` | Six real browsers plus 40 REST writers editing one board with no lost edits, concurrent moves and patches, offline edits merging on reconnect, a viewer forging raw CRDT updates, Ctrl+Z on an AI result propagating to other browsers, notifications jumping to their comment, and a 2,000-object board loading in under 2 s with smooth frames. |
+| `tests/e2e/voice.spec.mjs` | Voice typing with a simulated speech service: new notes and shapes, text inside objects, comments, the AI prompt and dialogs, one microphone at a time, undo by sentence, and what happens when it is refused, silent or missing. |
 
 CI runs all of them on every push (`.github/workflows/ci.yml`).
 

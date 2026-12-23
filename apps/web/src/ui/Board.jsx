@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useReducer, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useReducer, useRef, useState, useCallback } from 'react';
 import {
   BringToFront, ChevronDown, Circle, Download, Frame, Hand, History, LayoutTemplate, Maximize, MessageSquare, Mic, Minus,
   MousePointer2, MoveUpRight, Plus, Redo2, SendToBack, Share2, Square, StickyNote, Trash2, Type, Undo2, WandSparkles, X,
@@ -18,7 +18,7 @@ import AccountMenu from './AccountMenu.jsx';
 import { Avatar, Menu, plural, roleLabel } from './kit.jsx';
 import { Mark } from './icons.jsx';
 import { askConfirm, askText } from './overlays.jsx';
-import { MicButton, VoiceBar, useBoardVoice } from './Mic.jsx';
+import { EditorMic, VoiceBar, useBoardVoice } from './Mic.jsx';
 import { VOICE_KEY, endVoice, voiceSupported } from './voice.js';
 
 const TOOLS = [
@@ -48,6 +48,9 @@ export default function Board({ boardId, user, onLogout }) {
   const [hud, setHud] = useState(null);
   const [bell, ringBell] = useReducer((n) => n + 1, 0);
 
+  // declared before the store's effect, so that the last spoken words are saved before the store closes
+  useEffect(() => () => endVoice('board'), [meta?.role, boardId]);
+
   useEffect(() => {
     api(`/boards/${boardId}`).then(setMeta).catch((e) => setError(e.message));
   }, [boardId]);
@@ -64,7 +67,7 @@ export default function Board({ boardId, user, onLogout }) {
     const onAw = () => setPeers(s.peers());
     s.awareness.on('change', onAw);
     const stopWatching = reloadWhenStale(() => s.synced && s.status === 'connected');
-    return () => { endVoice('board'); stopWatching(); off(); s.awareness.off('change', onAw); s.destroy(); setStore(null); };
+    return () => { stopWatching(); off(); s.awareness.off('change', onAw); s.destroy(); setStore(null); };
   }, [meta?.role, boardId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -93,7 +96,6 @@ export default function Board({ boardId, user, onLogout }) {
   }, [store]);
 
   const voice = useBoardVoice(store, ctlRef, ui);
-  const editorBox = useMemo(() => ({ current: ui.editor }), [ui.editor]);
 
   const ctl = ctlRef.current;
   const ro = !store || store.readOnly;
@@ -223,7 +225,7 @@ export default function Board({ boardId, user, onLogout }) {
           </div>
 
           {voice.adding && <VoiceBar kind={voice.kind} make={voice.make} />}
-          {ui.editor && voiceSupported && <div className="editor-mic floating" style={ui.micSpot}><MicButton box={editorBox} label="Speak" /></div>}
+          {ui.editor && voiceSupported && <EditorMic editor={ui.editor} spot={ui.micSpot} />}
 
           {sel.length > 0 && !ro && (
             <div className="selbar floating" role="toolbar" aria-label="Selection" onMouseDown={noFocus}>
