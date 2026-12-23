@@ -1,18 +1,22 @@
 import React, { useEffect, useState } from 'react';
 import { AtSign, Bell, Reply } from 'lucide-react';
 import { api } from '../api.js';
+import { watchBell } from '../bell.js';
 import { go } from '../App.jsx';
 import { Menu, timeAgo } from './kit.jsx';
 
-export default function Notifications() {
+/** onChange (optional) is called whenever this person's notifications may have changed. */
+export default function Notifications({ onChange }) {
   const [data, setData] = useState({ notifications: [], unread: 0 });
   useEffect(() => {
-    let alive = true;
-    const load = () => api('/notifications').then((d) => alive && setData(d)).catch(() => {});
-    load();
-    const t = setInterval(load, 10000);
-    return () => { alive = false; clearInterval(t); };
-  }, []);
+    let latest = 0;
+    const load = () => {
+      const n = ++latest; // answers can arrive out of order: only the newest one counts
+      api('/notifications').then((d) => n === latest && setData(d)).catch(() => {});
+    };
+    const stop = watchBell(() => { load(); onChange?.(); });
+    return () => { latest = 0; stop(); };
+  }, [onChange]);
   const markAll = async () => {
     await api('/notifications/read', { method: 'POST', body: {} });
     setData({ ...data, unread: 0, notifications: data.notifications.map((n) => ({ ...n, read_at: n.read_at || new Date().toISOString() })) });

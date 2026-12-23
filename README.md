@@ -7,7 +7,7 @@ An infinite, multiplayer whiteboard for retros, brainstorms and system design se
 - **Sign-in**: email and password, Google, GitHub, Facebook and Microsoft via Better Auth, with several accounts linkable to one user.
 - **Workspaces and roles**: owner, editor, commenter and viewer, enforced on the server (HTTP and WebSocket); invites and revocable share links. Owners can't lower their own role; they hand ownership to someone else.
 - **Persistence and history**: snapshot plus incremental-update storage with compaction, autosaved and named versions, restore (itself undoable).
-- **Comments**: threads on objects or the board, @mentions, reply and mention notifications, resolve and reopen.
+- **Comments**: threads on objects or the board, @mentions, reply and mention notifications that arrive at once, resolve and reopen.
 - **AI facilitator**: cluster, text to diagram, summary with action items, design critique. Runs asynchronously with progress; results land as one CRDT edit that everyone sees and anyone with edit rights can undo.
 - **Extras**: PNG, SVG and PDF export; retro, user journey and system design templates; voice to sticky notes; two sync instances scaled out with Redis pub/sub.
 

@@ -159,6 +159,43 @@ test('a 2,000 object board loads in under 2 seconds', async ({ browser, request 
   await ctx.close();
 });
 
+test('a mention reaches the bell at once, on a board and on the home page, and after a lost connection', async ({ browser, request }) => {
+  const s = await evalSession(request);
+  const as = (role) => ({ headers: { authorization: `Bearer ${s[`${role}_token`]}` } });
+  const owner = (await (await request.get(`/api/boards/${s.board_id}/members`, as('owner'))).json()).members.find((m) => m.role === 'owner');
+  const mention = (body) => request.post(`/api/boards/${s.board_id}/comments`, { ...as('commenter'), data: { body: `@${owner.handle} ${body}` } });
+
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  let bell; // the page's end of its bell connection
+  await page.routeWebSocket(/\/sync\/me\/notifications/, (ws) => { bell = ws; ws.connectToServer(); });
+  const badge = page.locator('.badge');
+  await page.goto(`/#/b/${s.board_id}?token=${s.owner_token}`);
+  await page.waitForFunction(() => window.mirro?.store?.synced);
+  await expect.poll(() => Boolean(bell)).toBe(true);
+  await page.waitForTimeout(500); // let the first load finish, so that only the bell can explain the change
+
+  // without the push, the badge would take up to 10 seconds
+  await mention('one');
+  await expect(badge).toHaveText('1', { timeout: 1500 });
+  await expect(page.locator('.thread', { hasText: 'one' })).toBeVisible({ timeout: 1500 });
+
+  await page.goto('/#/');
+  await expect(page.getByRole('button', { name: 'Notifications, 1 unread' })).toBeVisible();
+  await page.waitForTimeout(500);
+  await mention('two');
+  await expect(badge).toHaveText('2', { timeout: 1500 });
+
+  // what was missed while disconnected shows up on reconnecting
+  await bell.close();
+  await mention('three');
+  await expect(badge).toHaveText('3', { timeout: 5000 });
+  await page.waitForTimeout(500);
+  await mention('four');
+  await expect(badge).toHaveText('4', { timeout: 1500 });
+  await ctx.close();
+});
+
 test('a notification jumps to its comment, on a first visit and on a board that is already open', async ({ browser, request }) => {
   const s = await evalSession(request);
   const as = (role) => ({ headers: { authorization: `Bearer ${s[`${role}_token`]}` } });

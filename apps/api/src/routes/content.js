@@ -3,7 +3,7 @@
 import express from 'express';
 import * as Y from 'yjs';
 import { OBJECT_TYPES, listObjects } from '@mirro/shared';
-import { wrap, HttpError, id, requireBoardRole, sync } from '../lib.js';
+import { wrap, HttpError, id, requireBoardRole, sync, ringBells } from '../lib.js';
 
 const B = '/boards/:boardId';
 
@@ -85,6 +85,7 @@ export default function contentRoutes(pool) {
     const ids = Array.isArray(req.body?.ids) ? req.body.ids : null;
     if (ids) await pool.query('UPDATE notifications SET read_at = now() WHERE user_id = $1 AND id = ANY($2) AND read_at IS NULL', [req.user.id, ids]);
     else await pool.query('UPDATE notifications SET read_at = now() WHERE user_id = $1 AND read_at IS NULL', [req.user.id]);
+    ringBells([req.user.id]); // clears the badge in their other tabs and devices
     res.json({ ok: true });
   }));
 
@@ -207,6 +208,7 @@ export async function addComment(pool, { boardId, objectId, parentId, author, bo
     await pool.query('INSERT INTO notifications (id, user_id, board_id, comment_id, kind, body, actor_name) VALUES ($1,$2,$3,$4,$5,$6,$7)',
       [id('n'), uid, boardId, cid, kind, text, author.name]);
   }
+  if (notes.length) ringBells(notes.map(([uid]) => uid)); // not awaited: the comment is saved either way
   const { rows } = await pool.query(
     `SELECT c.*, u.name AS author_name, u.handle AS author_handle FROM comments c LEFT JOIN users u ON u.id = c.author_id WHERE c.id = $1`, [cid]);
   return { ...rows[0], notified: notes.length };

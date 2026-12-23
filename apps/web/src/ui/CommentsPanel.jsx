@@ -5,7 +5,7 @@ import { Avatar, Time } from './kit.jsx';
 
 const TYPE_LABEL = { sticky: 'Sticky note', rect: 'Rectangle', ellipse: 'Ellipse', text: 'Text', connector: 'Connector', frame: 'Frame' };
 
-export default function CommentsPanel({ boardId, role, me, selection, store, onFocus, onCounts, hidden }) {
+export default function CommentsPanel({ boardId, role, me, selection, store, onFocus, onCounts, hidden, bell }) {
   const [comments, setComments] = useState([]);
   const [members, setMembers] = useState([]);
   const [draft, setDraft] = useState('');
@@ -16,8 +16,9 @@ export default function CommentsPanel({ boardId, role, me, selection, store, onF
   const target = selection.length === 1 ? selection[0] : null;
 
   const load = useCallback(() => api(`/boards/${boardId}/comments`).then((r) => setComments(r.comments)).catch(() => {}), [boardId]);
+  // also when the bell rings, so that a comment is here by the time its notification is clicked
+  useEffect(() => { load(); }, [load, bell]);
   useEffect(() => {
-    load();
     api(`/boards/${boardId}/members`).then((r) => setMembers(r.members)).catch(() => {});
     const t = setInterval(load, 5000);
     return () => clearInterval(t);
