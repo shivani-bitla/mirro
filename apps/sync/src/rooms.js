@@ -77,16 +77,19 @@ export class Room {
     if (origin === LOAD || origin === REMOTE) return;
     // Our own client (or the internal REST API) produced this update:
     // we are responsible for persisting it and telling the other instances.
-    this.manager.persistence.append(this.boardId, update);
+    if (this.manager.persistence.append(this.boardId, update)) this.logRows++;
     this.manager.publish(this.boardId, R_UPDATE, update);
-    if (++this.logRows > COMPACT_EVERY) this.compactSoon();
+    if (this.logRows > COMPACT_EVERY) this.compactSoon();
   }
 
   compactSoon() {
     if (this.compacting) return;
     this.compacting = setTimeout(async () => {
-      const r = await this.manager.persistence.compact(this.boardId);
-      if (r) this.logRows = Math.max(0, this.logRows - r.rows);
+      const counted = this.logRows;
+      await this.manager.persistence.compact(this.boardId);
+      // Whatever came of it, the next one waits for COMPACT_EVERY more rows. Otherwise, a
+      // failure or another instance doing the work would make every edit start one.
+      this.logRows -= counted;
       this.compacting = null;
     }, 500);
   }
@@ -270,9 +273,13 @@ export class RoomManager {
   async unload(boardId) {
     const room = this.rooms.get(boardId);
     if (!room || room.conns.size) return;
-    this.rooms.delete(boardId);
+    const { lastUsed } = room;
     await this.persistence.flush();
-    if (room.logRows > 0) await this.persistence.compact(boardId);
+    if (room.conns.size || room.lastUsed !== lastUsed) return; // in use again
+    // Postgres is away, so this is the server's only copy of the latest edits: keep it for now
+    if (this.persistence.pending.has(boardId)) return room.scheduleUnload();
+    this.rooms.delete(boardId);
+    await this.persistence.compact(boardId);
     room.doc.destroy();
     if (this.sub && this.subscribed.has(boardId)) {
       this.subscribed.delete(boardId);

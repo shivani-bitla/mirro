@@ -61,13 +61,15 @@ Two tables per board, in `db/schema.sql`:
 
 **Load** = the snapshot plus every log row, merged with `Y.mergeUpdates`. Updates are idempotent and commutative, so order and overlap don't matter.
 
-**Compaction** (`Persistence.compact`) runs once a board has more than `COMPACT_EVERY` (default 300) log rows, and whenever an idle room is unloaded. Inside one transaction it:
+**Compaction** (`Persistence.compact`) runs once a board has gained more than `COMPACT_EVERY` (default 300) log rows since the last one, and whenever an idle room is unloaded. Inside one transaction it:
 1. takes `pg_try_advisory_xact_lock(hashtext(board_id))`, so two sync instances never compact the same board at once;
 2. reads the snapshot and the log rows, loads them into a fresh `Y.Doc` and re-encodes it, which drops garbage-collected history (smaller than a plain merge);
 3. upserts the snapshot and deletes **only the row ids it read**. A row committed concurrently, even with a lower sequence id, is never lost; it is simply folded in next time.
 4. writes an automatic entry into `board_versions` if the last autosave is older than `AUTO_VERSION_MS` (5 minutes).
 
 This keeps loads to one snapshot plus a short tail, which is why a 2,000-object board reaches a fresh browser in about 0.3 s (`tests/e2e`, "2,000 object board").
+
+**When Postgres goes away** (a restart, a move), the services stay up. Dropped connections are replaced on the next query (`openPool`), API requests answer 500 meanwhile, and open boards keep syncing between people. Edits that could not be written wait in the sync server's memory and are retried every second, and a board is never unloaded while it has some. A service that starts while Postgres is away waits up to 5 minutes for it (`waitForDatabase`), because hosts restart a failing service only a limited number of times.
 
 **Version history** stores full encoded states in `board_versions` (autosaves, named saves, and a "Before restore" copy taken before every restore). **Restore** does not rewind the CRDT, which would break every connected replica. Instead `diffToTarget` computes the forward change (create, update, delete) that turns the live board into the old one, and applies it as one tracked action. Everyone receives it as a normal edit, and it can be undone like an AI result.
 

@@ -16,12 +16,13 @@ export default function AIPanel({ boardId, role, store, ctlRef, selection }) {
   const actions = store.listActions().slice(0, 15);
 
   const load = useCallback(() => api(`/boards/${boardId}/ai/jobs`).then((r) => setJobs(r.jobs)).catch(() => {}), [boardId]);
+  const running = jobs.some((j) => j.status === 'queued' || j.status === 'running');
+  useEffect(() => { load(); }, [load]);
+  // must not depend on `jobs`: every answer is a new list, so it would ask again at once, nonstop
   useEffect(() => {
-    load();
-    const running = jobs.some((j) => j.status === 'queued' || j.status === 'running');
     const t = setInterval(load, running ? 700 : 4000);
     return () => clearInterval(t);
-  }, [load, jobs]);
+  }, [load, running]);
   useEffect(() => store.on((t) => t === 'actions' && setTick((x) => x + 1)), [store]);
 
   const run = async (kind, body = {}) => {

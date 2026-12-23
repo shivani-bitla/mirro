@@ -1,14 +1,14 @@
 // Integration tests against real Postgres + Redis, with TWO sync instances
 // (to prove cross-instance fan-out), the API and the AI worker, all in-process.
 // Requires DATABASE_URL and REDIS_URL (skipped otherwise).
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import net from 'node:net';
 import { createRequire } from 'node:module';
 import * as Y from 'yjs';
 import WebSocket from 'ws';
 import pg from 'pg';
 import { WebsocketProvider } from 'y-websocket';
-import { listObjects } from '@mirro/shared';
+import { createObject, listObjects } from '@mirro/shared';
 
 const enabled = Boolean(process.env.DATABASE_URL && process.env.REDIS_URL);
 const d = enabled ? describe : describe.skip;
@@ -310,6 +310,35 @@ d('Mirro stack', () => {
     const reloaded = (await http('GET', `/api/boards/${s.board_id}/objects`, s.owner_token)).body.objects;
     const key = (a) => JSON.stringify(a.sort((x, y) => x.id.localeCompare(y.id)));
     expect(key(reloaded)).toBe(key(live));
+  });
+
+  it('compacts once per COMPACT_EVERY log rows, however busy the board is', async () => {
+    const t = (await http('POST', '/api/eval/session')).body;
+    const { rooms } = syncA;
+    const room = await rooms.get(t.board_id);
+    const compact = vi.spyOn(rooms.persistence, 'compact');
+    try {
+      // ten changes in each batch of 40 ms: they are saved as one row, so they count as one
+      for (let tick = 0; tick < 70; tick++) {
+        for (let i = 0; i < 10; i++) createObject(room.doc, { type: 'sticky', text: `${tick}/${i}` }, { origin: 'rest' });
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      const runs = (await Promise.all(compact.mock.results.map((r) => r.value))).filter(Boolean);
+      expect(runs.length).toBeGreaterThan(0);
+      for (const run of runs) expect(run.rows).toBeGreaterThan(20);
+
+      // one that fails is not tried again on the next edit
+      await until(() => !room.compacting);
+      compact.mockClear().mockResolvedValue(null);
+      room.logRows = 21;
+      for (let i = 0; i < 3; i++) {
+        createObject(room.doc, { type: 'sticky', text: `later ${i}` }, { origin: 'rest' });
+        await new Promise((r) => setTimeout(r, 700));
+      }
+      expect(compact).toHaveBeenCalledTimes(1);
+    } finally {
+      compact.mockRestore();
+    }
   });
 
   it('restores a version and can undo the restore', async () => {

@@ -2,7 +2,7 @@
 // calls the model, and lands the result on the board as ONE tracked CRDT
 // transaction through the sync service, so it is synced to everyone and undoable.
 import pg from 'pg';
-import { poolConfig, migrate } from '@mirro/shared/node';
+import { poolConfig, openPool, migrate } from '@mirro/shared/node';
 import { clusterChange, diagramChange, summaryChange, bounds, syncOrder, placeInFreeSpace } from '@mirro/shared';
 import * as AI from './ai.js';
 
@@ -109,7 +109,7 @@ async function claim(pool) {
 }
 
 export async function startWorker({ log = console } = {}) {
-  const pool = new pg.Pool(poolConfig());
+  const pool = openPool();
   if (process.env.SKIP_MIGRATE !== '1') await migrate(pool);
   // jobs left "running" by a crashed worker go back to the queue
   await pool.query("UPDATE ai_jobs SET status = 'queued' WHERE status = 'running' AND updated_at < now() - interval '5 minutes' AND attempts < 3");
@@ -125,18 +125,39 @@ export async function startWorker({ log = console } = {}) {
           log.error(`[worker] job ${job.id} failed:`, e.message);
           await pool.query("UPDATE ai_jobs SET status = 'failed', error = $2, message = $2, updated_at = now() WHERE id = $1", [job.id, e.message.slice(0, 500)]);
         })
+        .catch((e) => log.error(`[worker] job ${job.id}: could not save that it failed:`, e.message)) // failStuck will
         .finally(() => { active--; pump(); });
     }
   };
-  const listener = await pool.connect();
-  await listener.query('LISTEN ai_jobs');
-  listener.on('notification', () => pump());
-  const poll = setInterval(pump, 2000);
+  // Postgres announces new jobs on this connection. If it drops, the poll below finds the
+  // jobs and connects again.
+  let listener = null;
+  const listen = async () => {
+    if (listener || stopped) return;
+    const client = listener = new pg.Client(poolConfig());
+    const lost = () => { if (listener === client) listener = null; };
+    client.on('error', lost).on('end', lost).on('notification', () => pump());
+    try {
+      await client.connect();
+      await client.query('LISTEN ai_jobs');
+    } catch {
+      lost();
+      client.end().catch(() => {});
+    }
+  };
+  // A job whose outcome could not be saved would look like it is running forever, and open
+  // AI panels ask about running jobs more often. It may have reached the board, so don't rerun it.
+  const failStuck = () => pool.query(
+    `UPDATE ai_jobs SET status = 'failed', error = $1, message = $1, updated_at = now()
+     WHERE status = 'running' AND updated_at < now() - interval '5 minutes'`, ['This was interrupted. Please run it again.']).catch(() => {});
+  const poll = setInterval(() => { listen(); pump(); }, 2000);
+  const cleanUp = setInterval(failStuck, 60_000);
+  await listen();
   pump();
   const { model, keyName, hasKey } = AI.provider();
   log.info?.(`[worker] ready (model: ${AI.aiEnabled() ? model : `built-in rules, ${hasKey ? 'AI_DISABLE is set' : `no ${keyName}`}`})`);
   return {
-    close: async () => { stopped = true; clearInterval(poll); listener.release(); await pool.end(); },
+    close: async () => { stopped = true; clearInterval(poll); clearInterval(cleanUp); await listener?.end(); await pool.end(); },
   };
 }
 
