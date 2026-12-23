@@ -16,11 +16,10 @@ Project **Settings → Shared Variables**, add:
 
 | Name | Value |
 |---|---|
-| `JWT_SECRET` | a long random string (e.g. `openssl rand -hex 32`) |
-| `INTERNAL_TOKEN` | another long random string |
 | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` |
 | `REDIS_URL` | `${{Redis.REDIS_URL}}` |
-| `BETTER_AUTH_SECRET` | another long random string (signs sign-in sessions) |
+
+The signing secrets (`JWT_SECRET`, `INTERNAL_TOKEN`, `BETTER_AUTH_SECRET`) need no setup: on first boot the services generate random values and keep them in Postgres. To manage one yourself, set it here as a shared variable (e.g. `openssl rand -hex 32`) and it takes precedence.
 
 Then share them with every Mirro service (each service's **Variables → Shared variables**).
 
@@ -122,7 +121,7 @@ browser ── live-editing WebSocket (/sync) ───────────>
 
 Preview deployments have their own addresses, so signing in on one fails until its address is added to `TRUSTED_ORIGINS` on the api (comma-separated).
 
-Sign-in attempts are limited per visitor using the `x-real-ip` header, which Vercel sets. Someone calling the backend's own address directly can forge that header, so attempts are also limited per account: 20 in 15 minutes, reset by a successful sign-in.
+Sign-in attempts are limited per visitor using the `x-vercel-forwarded-for` header, which Vercel sets (then `x-real-ip`, which Railway overwrites with Vercel's address). Someone calling the backend's own address directly can forge the Vercel header, so attempts are also limited per account: 20 in 15 minutes, reset by a successful sign-in.
 
 ## Keeping it up until the deadline
 
@@ -137,7 +136,6 @@ Run everything in one container (still separate processes) with Postgres and Red
 ```
 MIRRO_SERVICE=all
 EVAL_HOOKS=1
-JWT_SECRET=...  INTERNAL_TOKEN=...
 DATABASE_URL=${{Postgres.DATABASE_URL}}
 REDIS_URL=${{Redis.REDIS_URL}}
 ANTHROPIC_API_KEY=...   # optional
