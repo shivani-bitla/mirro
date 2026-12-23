@@ -47,7 +47,7 @@ SYNC_INTERNAL_URLS=http://${{sync-a.RAILWAY_PRIVATE_DOMAIN}}:4001,http://${{sync
 ```
 MIRRO_SERVICE=worker
 SYNC_INTERNAL_URLS=http://${{sync-a.RAILWAY_PRIVATE_DOMAIN}}:4001,http://${{sync-b.RAILWAY_PRIVATE_DOMAIN}}:4001
-ANTHROPIC_API_KEY=sk-ant-...      # optional; without it the AI uses built-in heuristics
+KIMI_API_KEY=...                  # optional; or ANTHROPIC_API_KEY=sk-ant-... for Claude. See 3c
 ```
 
 Only the api needs a public URL: **api → Settings → Networking → Generate Domain**. The api serves the web app and proxies `/sync` WebSockets to the sync instances over Railway's private network, so sync stays private.
@@ -91,6 +91,20 @@ https://<your-api-domain>/api/ba/callback/microsoft
 4. **Certificates & secrets → New client secret**; pick an expiry after 31 Jan and copy the secret's **Value** (not its ID).
 
 **Linking several accounts to one user.** A signed-in user opens **Account** (their name in the top bar) and clicks "Link Google / GitHub / ...". After the provider's consent screen they come back with that account attached, and can then sign in with any linked account. Signing in for the first time with a provider whose verified email matches an existing, email-verified Mirro user also attaches to that user instead of creating a duplicate.
+
+## 3c. The AI facilitator's model (optional)
+
+Without a key the facilitator uses built-in rules. Add **one** key to the service that runs the worker (**worker**, or the single service of the cheaper option below):
+
+| Model | Setting | Where the key comes from |
+|---|---|---|
+| Kimi K3.1 Pro, by card | `KIMI_API_KEY=sk-or-...` | https://openrouter.ai: buy credits, then create a key |
+| Kimi K3.1 Pro, direct | `KIMI_API_KEY=...` | https://platform.kimi.ai/console/api-keys, after a top-up of at least $1. The smallest tier allows one request at a time |
+| Claude | `ANTHROPIC_API_KEY=sk-ant-...` | https://platform.claude.com |
+
+`AI_MODEL` changes the model, such as `kimi-k3.1-pro-highspeed` (`moonshotai/kimi-k3.1-pro` is the form OpenRouter uses) or `claude-haiku-5-5`. With both keys set, its name picks the provider; with both keys and no `AI_MODEL`, Kimi is used. `KIMI_BASE_URL` points at any other host that serves Kimi through the Messages API.
+
+To check it, run the facilitator once on a board: the entry under **Recent runs** names the model that did the work. If it says "built-in rules", the call failed or no key was found, and the worker's log says which.
 
 ## 4. Check it
 
@@ -138,7 +152,7 @@ MIRRO_SERVICE=all
 EVAL_HOOKS=1
 DATABASE_URL=${{Postgres.DATABASE_URL}}
 REDIS_URL=${{Redis.REDIS_URL}}
-ANTHROPIC_API_KEY=...   # optional
+KIMI_API_KEY=...        # optional; or ANTHROPIC_API_KEY for Claude. See 3c
 ```
 
 ## Other hosts
