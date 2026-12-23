@@ -107,6 +107,8 @@ Roles: `owner > editor > commenter > viewer`. A user's role on a board is the st
 
 - **HTTP**: every board route declares the minimum role (`requireBoardRole`). Non-members get 404 rather than 403, so board ids can't be probed.
 - **WebSocket**: the sync server checks the JWT and role on upgrade. For viewers and commenters it drops every sync message except step 1 (a read request), so a modified client still can't write (tested by sending raw Yjs updates from a viewer browser). Changing someone's board or workspace role, or removing them, closes their sockets on every sync instance (`/internal/kick`); they reconnect with the new rights, or are refused.
+- **Ownership** is handed over, never dropped: the api refuses an owner who lowers their own role, on a board or a workspace. `POST .../handover` makes another member owner and the caller an editor in one SQL statement, so it can't stop halfway with nobody in charge. Someone who owns the workspace keeps the owner role on its boards after handing one over, because the stronger role counts.
+- **Removing someone from a workspace** also deletes their roles on its single boards, so nothing is left behind, and closes their sockets. An owner can't remove themselves.
 - **Share links** carry a role (editor, commenter, viewer), can be revoked, and never downgrade an existing member.
 
 ## Scaling realtime across instances (bonus)

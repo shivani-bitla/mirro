@@ -1,6 +1,6 @@
 import express from 'express';
 import crypto from 'node:crypto';
-import { ROLES, roleAtLeast } from '@mirro/shared';
+import { ROLES, roleAtLeast, resolveRole } from '@mirro/shared';
 import { wrap, HttpError, id, requireBoardRole, sync, disconnectUser } from '../lib.js';
 import { createWorkspace } from './auth.js';
 
@@ -14,6 +14,21 @@ export async function createBoard(pool, { workspaceId, userId, title }) {
 async function workspaceRole(pool, wid, uid) {
   const { rows } = await pool.query('SELECT role FROM workspace_members WHERE workspace_id = $1 AND user_id = $2', [wid, uid]);
   return rows[0]?.role || null;
+}
+
+/** Owners step down by handing over, so there is always someone in charge. */
+function refuseToLowerSelf(req, userId, role) {
+  if (userId === req.user.id && role !== 'owner') {
+    throw new HttpError(400, 'owner_must_hand_over', "You are the owner, so you can't lower your own role. Hand ownership to someone else instead.");
+  }
+}
+
+/** The person a handover names: anyone but the caller. */
+function newOwner(req) {
+  const uid = req.body?.user_id;
+  if (typeof uid !== 'string' || !uid) throw new HttpError(400, 'invalid_user');
+  if (uid === req.user.id) throw new HttpError(400, 'already_owner', 'Pick someone else to hand ownership to');
+  return uid;
 }
 
 export default function boardRoutes(pool) {
@@ -48,11 +63,40 @@ export default function boardRoutes(pool) {
     if (!ROLES.includes(role)) throw new HttpError(400, 'invalid_role');
     const { rows } = await pool.query('SELECT id FROM users WHERE email = $1', [(email || '').toLowerCase()]);
     if (!rows[0]) throw new HttpError(404, 'user_not_found', 'No user with that email. Ask them to sign up first, or send a share link.');
+    refuseToLowerSelf(req, rows[0].id, role);
     await pool.query(
       `INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1,$2,$3)
        ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = EXCLUDED.role`, [req.params.wid, rows[0].id, role]);
     disconnectUser(rows[0].id);
     res.status(201).json({ ok: true });
+  }));
+
+  // the named member becomes owner and the caller an editor, both or neither
+  r.post('/workspaces/:wid/handover', wrap(async (req, res) => {
+    const { wid } = req.params;
+    if ((await workspaceRole(pool, wid, req.user.id)) !== 'owner') throw new HttpError(403, 'forbidden', 'Only workspace owners can hand over ownership');
+    const uid = newOwner(req);
+    if (!(await workspaceRole(pool, wid, uid))) throw new HttpError(404, 'not_a_member', 'Add them to the workspace first');
+    await pool.query(
+      `UPDATE workspace_members SET role = CASE user_id WHEN $2 THEN 'owner' ELSE 'editor' END
+       WHERE workspace_id = $1 AND user_id IN ($2, $3)`, [wid, uid, req.user.id]);
+    disconnectUser(uid);
+    disconnectUser(req.user.id);
+    res.json({ ok: true, role: 'editor' });
+  }));
+
+  // Removal covers the workspace's boards too: roles given on single boards, or by creating one, go with it.
+  r.delete('/workspaces/:wid/members/:userId', wrap(async (req, res) => {
+    const { wid, userId } = req.params;
+    if ((await workspaceRole(pool, wid, req.user.id)) !== 'owner') throw new HttpError(403, 'forbidden', 'Only workspace owners can remove members');
+    if (userId === req.user.id) throw new HttpError(400, 'owner_must_hand_over', "You are the owner, so you can't remove yourself. Hand ownership to someone else first.");
+    if (!(await workspaceRole(pool, wid, userId))) throw new HttpError(404, 'not_a_member', 'They are not in this workspace');
+    await pool.query(
+      `WITH board_roles AS (
+         DELETE FROM board_members bm USING boards b WHERE b.id = bm.board_id AND b.workspace_id = $1 AND bm.user_id = $2)
+       DELETE FROM workspace_members WHERE workspace_id = $1 AND user_id = $2`, [wid, userId]);
+    disconnectUser(userId);
+    res.json({ ok: true });
   }));
 
   r.get('/workspaces/:wid/boards', wrap(async (req, res) => {
@@ -103,8 +147,8 @@ export default function boardRoutes(pool) {
          SELECT user_id, role, 'board' AS source FROM board_members WHERE board_id = $1
          UNION ALL
          SELECT wm.user_id, wm.role, 'workspace' FROM workspace_members wm JOIN boards b ON b.workspace_id = wm.workspace_id WHERE b.id = $1
-       ) m JOIN users u ON u.id = m.user_id ORDER BY u.name`, [req.params.boardId]);
-    // collapse to strongest role per user
+       ) m JOIN users u ON u.id = m.user_id ORDER BY u.name, u.id, m.source`, [req.params.boardId]);
+    // collapse to strongest role per user (the workspace one if they are equal: a board can't lower it)
     const byUser = new Map();
     for (const row of rows) {
       const prev = byUser.get(row.id);
@@ -119,12 +163,28 @@ export default function boardRoutes(pool) {
     if (!ROLES.includes(role)) throw new HttpError(400, 'invalid_role');
     const { rows } = await pool.query('SELECT id FROM users WHERE email = $1 OR id = $2', [(email || '').toLowerCase(), uid || '']);
     if (!rows[0]) throw new HttpError(404, 'user_not_found', 'No user with that email. Send them a share link instead.');
+    refuseToLowerSelf(req, rows[0].id, role);
     await pool.query(
       `INSERT INTO board_members (board_id, user_id, role) VALUES ($1,$2,$3)
        ON CONFLICT (board_id, user_id) DO UPDATE SET role = EXCLUDED.role`, [req.params.boardId, rows[0].id, role]);
     // make open sockets reconnect with their new rights
     disconnectUser(rows[0].id);
     res.status(201).json({ ok: true });
+  }));
+
+  // as for workspaces. A caller who also owns the workspace still has the owner role afterwards, through it.
+  r.post('/boards/:boardId/handover', requireBoardRole(pool, 'owner'), wrap(async (req, res) => {
+    const { boardId } = req.params;
+    const uid = newOwner(req);
+    if (!(await resolveRole(pool, boardId, uid))) throw new HttpError(404, 'not_a_member', 'Invite them to the board first');
+    await pool.query(
+      `WITH new_owner AS (
+         INSERT INTO board_members (board_id, user_id, role) VALUES ($1,$2,'owner')
+         ON CONFLICT (board_id, user_id) DO UPDATE SET role = 'owner')
+       UPDATE board_members SET role = 'editor' WHERE board_id = $1 AND user_id = $3`, [boardId, uid, req.user.id]);
+    disconnectUser(uid);
+    disconnectUser(req.user.id);
+    res.json({ ok: true, role: await resolveRole(pool, boardId, req.user.id) });
   }));
 
   r.delete('/boards/:boardId/members/:userId', requireBoardRole(pool, 'owner'), wrap(async (req, res) => {

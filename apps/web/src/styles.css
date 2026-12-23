@@ -325,6 +325,11 @@ label.switch { white-space: nowrap; cursor: pointer; }
   .account { margin: 16px; padding: 20px; }
   .invite { flex-wrap: wrap; }
   .invite input { flex-basis: 100%; }
+  /* a person's role and actions go under their name */
+  .people:not(.links) li:has(.link) { flex-wrap: wrap; row-gap: 4px; padding-left: 46px; }
+  .people:not(.links) li:has(.link) .avatar { margin-left: -46px; }
+  .people:not(.links) li:has(.link) .who { flex-basis: 100%; }
+  .people:not(.links) li select { width: 134px; margin: 0 -6px 0 -12px; }
   .status { font-size: 0; gap: 0; }
   .avatars { display: none; }
   .topbar { gap: 4px; padding: 0 8px; }
