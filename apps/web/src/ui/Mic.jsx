@@ -86,8 +86,9 @@ export function useBoardVoice(store, ctlRef, ui) {
     if (!ctl || store.readOnly) return;
     if (on) return stopVoice();
     if (ctl.editor) return speakInto(ctl.editor);
-    if (NAMES[ui.tool] && KINDS.some(([k]) => k === ui.tool)) { make(ui.tool); ctl.setTool('select'); }
-    else if (one) return ctl.startEditing(one.id, { speak: true });
+    // ask the canvas, not the last render: a key can come right after a click
+    if (KINDS.some(([k]) => k === ctl.tool)) { make(ctl.tool); ctl.setTool('select'); }
+    else if (ctl.selection.size === 1) return ctl.startEditing([...ctl.selection][0], { speak: true });
     startVoice(addTo(ctl));
   };
   useEffect(() => (store ? offerMic('board', () => press.current()) : undefined), [store]);

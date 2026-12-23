@@ -127,6 +127,19 @@ test('voice types into shapes, text and frames on the board, live for other peop
   await page.keyboard.press('Escape');
   expect(await textOf(page, frame)).toBe('Sprint goals');
 
+  // a key pressed in the same moment as something is selected still speaks into it, not into a new note
+  const quick = await page.evaluate(() => {
+    const { store, ctl } = window.mirro;
+    const id = store.create({ type: 'ellipse', x: 600, y: 500, w: 180, h: 120 });
+    ctl.select([id]);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', code: 'KeyM', altKey: true }));
+    return id;
+  });
+  await hear(page, 'quick');
+  await page.keyboard.press('Alt+m');
+  await page.keyboard.press('Escape');
+  expect(await textOf(page, quick)).toBe('Quick');
+
   // a connector's label is typed in a dialog
   const line = await place(page, { type: 'connector', x: 400, y: 400, w: 200, h: 0, text: '' });
   await page.getByRole('button', { name: 'Speak into this connector' }).click();
