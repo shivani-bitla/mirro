@@ -24,6 +24,8 @@ People come to Mirro to look at a board, so while a board is open it is the only
 
 **People** get a dark colour for their avatar, cursor and selection. All ten carry white text at 4.5:1 or better, and none is close to the selection blue, so you can tell your own selection from someone else's.
 
+**Text** can be black, grey, red, brown, green, blue, purple or white. All but white read at 4.7:1 or better on every note colour, so recolouring a note never makes its text hard to read. White is there for shapes with a dark fill, such as the stages in the user journey template.
+
 ## Type
 
 One family, [Geist](https://github.com/vercel/geist-font) (open source, SIL OFL), for the interface and the canvas.
@@ -56,6 +58,8 @@ Numbers that change in place, such as the zoom level, use equal-width digits so 
 ## Decisions worth explaining
 
 - **The toolbar floats and the side panel closes**, so the board can use nearly the whole window.
+- **Text styles float next to the text; fill colour, order and delete stay at the top.** The text bar sits above what you selected, moves below it near the top of the screen, and hides while you drag. Its menus open away from the text, so you see the change as you make it. Clicking in it doesn't end your typing.
+- **A text style covers the whole note, shape or text box**, not single words. That suits short notes, and keeps the text a plain string for the AI and the API. Notes and shapes still shrink their text when it doesn't fit, and the size menu then says which size is shown. Text boxes grow instead.
 - **Board cards show the real board.** The preview uses the same drawing code as the canvas and only loads when the card scrolls into view.
 - **The boards and account pages have a background picture; the board doesn't.** The picture is sticky notes in paler versions of the board's colours, kept to the bottom edge. Text you need to read sits on white cards or on the plain blue above the notes. It is one 4 KB SVG (`apps/web/src/assets/background.svg`), so it stays sharp on any screen. Behind a real board it would get mixed up with people's own notes.
 - **Dialogs are the browser's own `<dialog>` element**, restyled. The browser handles focus, Escape and the background, and canvas shortcuts are off while one is open, so pressing Delete in a text box can't delete part of the board.

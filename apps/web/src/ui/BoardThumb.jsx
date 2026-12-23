@@ -18,9 +18,9 @@ export default function BoardThumb({ board }) {
     const load = async () => {
       try {
         if (!cache.has(key)) cache.set(key, (await api(`/boards/${board.id}/objects`)).objects);
-        await fontReady();
-        if (!alive) return;
         const objects = cache.get(key);
+        await fontReady(objects);
+        if (!alive) return;
         if (!objects.length) return setState('empty');
         draw(canvas, objects);
         setState('ready');

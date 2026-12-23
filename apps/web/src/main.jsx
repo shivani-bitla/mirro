@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import App from './App.jsx';
 import { Overlays } from './ui/overlays.jsx';
 import '@fontsource-variable/geist/index.css';
+import '@fontsource-variable/geist/wght-italic.css'; // only downloaded once a board has italic text
 import './styles.css';
 
 // accept path-style links too: /b/<id>?token=... and /s/<token>

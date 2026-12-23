@@ -3,7 +3,7 @@
 An infinite, multiplayer whiteboard for retros, brainstorms and system design sessions. Many people edit at once without conflicts, offline edits merge cleanly, and an AI facilitator clusters sticky notes into themes, turns text into diagrams, summarises the board and critiques system designs.
 
 - **Realtime and offline**: Yjs CRDT over WebSockets, live cursors and selections, IndexedDB offline cache, reconnect and merge.
-- **Canvas**: infinite pan and zoom; sticky notes, rectangles, ellipses, text, connectors and frames; select, multi-select, move, resize, copy/paste, z-order, colours; per-user undo and redo.
+- **Canvas**: infinite pan and zoom; sticky notes, rectangles, ellipses, text, connectors and frames; select, multi-select, move, resize, copy/paste, z-order, colours; a floating bar for text size, bold, italic, underline, alignment and colour; per-user undo and redo.
 - **Sign-in**: email and password, Google, GitHub, Facebook and Microsoft via Better Auth, with several accounts linkable to one user.
 - **Workspaces and roles**: owner, editor, commenter and viewer, enforced on the server (HTTP and WebSocket); invites, and share links that always expire and can be revoked, ending the access of people who joined through them. Owners can't lower their own role; they hand ownership to someone else.
 - **Persistence and history**: snapshot plus incremental-update storage with compaction, autosaved and named versions, restore (itself undoable).
@@ -58,7 +58,7 @@ Enabled with `EVAL_HOOKS=1` on the api service.
 
 Send `Authorization: Bearer <token>`. All writes go into the same live CRDT document browsers are connected to, so open boards update instantly.
 
-To open a board in a browser as one of those users: `https://<host>/#/b/<board_id>?token=<token>` (the path form `https://<host>/b/<board_id>?token=<token>` also works). Connectors accept `from` and `to` object ids.
+To open a board in a browser as one of those users: `https://<host>/#/b/<board_id>?token=<token>` (the path form `https://<host>/b/<board_id>?token=<token>` also works). Connectors accept `from` and `to` object ids. Text styles are optional fields: `fontSize`, `bold`, `italic`, `underline` (true or false), `align` (`left`, `center`, `right`) and `color`. They are absent until someone sets them, and `text` is always a plain string.
 
 ## Other API endpoints
 
@@ -86,12 +86,13 @@ node tests/load/eval-load.js 1000 50   # 1,000 concurrent REST writes from sever
 | `tests/integration/stack.test.js` | Real Postgres and Redis with **two sync instances**: role matrix, 120 concurrent REST writes visible on both instances, read-only sockets can't write, snapshot compaction and reload, version restore and undo, mentions and reply notifications, async AI jobs, share links and their expiry, ownership handover, removing someone from a workspace, device tracking (offline, stalled, returning and removed devices). |
 | `tests/e2e/ownership.spec.mjs` | Handing over a board and a workspace, and removing someone, with the other person's open board following at once. |
 | `tests/e2e/realtime.spec.mjs` | Six real browsers plus 40 REST writers editing one board with no lost edits, concurrent moves and patches, offline edits merging on reconnect, a viewer forging raw CRDT updates, Ctrl+Z on an AI result propagating to other browsers, notifications jumping to their comment, and a 2,000-object board loading in under 2 s with smooth frames. |
+| `tests/e2e/text-styles.spec.mjs` | Text styles reaching another browser and the API, undo one style at a time and while typing, nothing for viewers and commenters, version restore, copies and SVG export, and the bar staying on screen at every edge, zoom level and on a phone. |
 
 CI runs all of them on every push (`.github/workflows/ci.yml`).
 
 ## Keyboard shortcuts
 
-V select · H pan (or hold Space, or right/middle drag) · S sticky · R rectangle · O ellipse · T text · C connector · F frame · double-click to add or edit · Enter edit · Delete remove · Ctrl+Z undo · Ctrl+Shift+Z / Ctrl+Y redo · Ctrl+C / Ctrl+V / Ctrl+D copy, paste, duplicate · arrows nudge · Ctrl+wheel or pinch zoom · Shift+1 fit.
+V select · H pan (or hold Space, or right/middle drag) · S sticky · R rectangle · O ellipse · T text · C connector · F frame · double-click to add or edit · Enter edit · Delete remove · Ctrl+Z undo · Ctrl+Shift+Z / Ctrl+Y redo · Ctrl+B / Ctrl+I / Ctrl+U bold, italic, underline · Ctrl+C / Ctrl+V / Ctrl+D copy, paste, duplicate · arrows nudge · Ctrl+wheel or pinch zoom · Shift+1 fit.
 
 ## Repository layout
 

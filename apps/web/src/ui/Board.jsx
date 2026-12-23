@@ -15,6 +15,7 @@ import AIPanel from './AIPanel.jsx';
 import HistoryPanel from './HistoryPanel.jsx';
 import ShareDialog from './ShareDialog.jsx';
 import AccountMenu from './AccountMenu.jsx';
+import TextBar from './TextBar.jsx';
 import { Avatar, Menu, plural, roleLabel } from './kit.jsx';
 import { Mark } from './icons.jsx';
 import { askConfirm, askText } from './overlays.jsx';
@@ -96,6 +97,8 @@ export default function Board({ boardId, user, onLogout }) {
   const ctl = ctlRef.current;
   const ro = !store || store.readOnly;
   const sel = ui.selection.map((id) => store?.get(id)).filter(Boolean);
+  const fillable = sel.filter((o) => o.type !== 'connector' && o.type !== 'text');
+  const styled = ctl?.textSelection() || [];
 
   const addTemplate = (key) => {
     const c = ctl.viewCenter();
@@ -136,7 +139,7 @@ export default function Board({ boardId, user, onLogout }) {
 
   const setColor = (fill) => {
     ctl.lastStickyColor = fill;
-    store.updateMany(sel.filter((o) => o.type !== 'connector').map((o) => [o.id, { fill }]));
+    store.updateMany(fillable.map((o) => [o.id, { fill }]));
   };
 
   const bringFront = (front) => {
@@ -157,7 +160,7 @@ export default function Board({ boardId, user, onLogout }) {
     ctl.cam.y = p.cursor.y - ctl.h / 2 / ctl.cam.zoom;
     ctl.camChanged();
   };
-  const fill = sel.length && sel.every((o) => o.fill === sel[0].fill) ? sel[0].fill : null;
+  const fill = fillable.length && fillable.every((o) => o.fill === fillable[0].fill) ? fillable[0].fill : null;
   const isEmpty = store && store.synced && store.cache.size === 0 && !ro;
 
   return (
@@ -225,16 +228,18 @@ export default function Board({ boardId, user, onLogout }) {
 
           {sel.length > 0 && !ro && (
             <div className="selbar floating" role="toolbar" aria-label="Selection" onMouseDown={noFocus}>
-              {[...STICKY_COLORS, '#ffffff'].map((c, i) => (
+              {fillable.length > 0 && [...STICKY_COLORS, '#ffffff'].map((c, i) => (
                 <button key={c} className="swatch" style={{ background: c }} aria-label={COLOR_NAMES[i] || 'White'} title={COLOR_NAMES[i] || 'White'} aria-pressed={fill === c} onClick={() => setColor(c)} />
               ))}
-              <div className="sep" />
+              {fillable.length > 0 && <div className="sep" />}
               <button className="tool" onClick={() => bringFront(true)} aria-label="Bring to front" title="Bring to front"><BringToFront size={18} strokeWidth={1.8} /></button>
               <button className="tool" onClick={() => bringFront(false)} aria-label="Send to back" title="Send to back"><SendToBack size={18} strokeWidth={1.8} /></button>
               <button className="tool" onClick={() => { store.remove(ui.selection); ctl.select([]); }} aria-label="Delete" title="Delete (Del)"><Trash2 size={18} strokeWidth={1.8} /></button>
               {sel.length > 1 && <span className="muted small count-label">{sel.length} selected</span>}
             </div>
           )}
+
+          {styled.length > 0 && <TextBar ctl={ctl} objects={styled} />}
 
           <div className="zoombar floating" onMouseDown={noFocus}>
             <button className="tool" aria-label="Zoom out" title="Zoom out" onClick={() => ctl.setZoom(ctl.cam.zoom / 1.25)}><Minus size={16} /></button>
