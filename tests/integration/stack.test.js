@@ -340,6 +340,37 @@ d('Mirro stack', () => {
     }
   });
 
+  it('tells everyone on the board when its comments change, on both sync instances', async () => {
+    const B = `/api/boards/${s.board_id}`;
+    const listen = async (port, boardId, token) => {
+      const c = { told: 0, ...(await connect(port, boardId, token)) };
+      c.p.messageHandlers[4] = () => c.told++;
+      return c;
+    };
+    const ws = (await http('GET', '/api/workspaces', s.owner_token)).body.workspaces[0].id;
+    const [other, closed] = await Promise.all(['Open elsewhere', 'Not open'].map(async (title) =>
+      (await http('POST', '/api/boards', s.owner_token, { workspace_id: ws, title })).body.id));
+    const [onA, onB, elsewhere] = await Promise.all([listen(syncA.port, s.board_id, s.viewer_token), listen(syncB.port, s.board_id, s.editor_token), listen(syncA.port, other, s.owner_token)]);
+    const told = (n) => until(() => onA.told === n && onB.told === n, 1000);
+
+    const c = (await http('POST', `${B}/comments`, s.commenter_token, { body: 'no mention' })).body.comment;
+    await told(1);
+    await http('PATCH', `${B}/comments/${c.id}`, s.commenter_token, { resolved: true });
+    await told(2);
+    await http('DELETE', `${B}/comments/${c.id}`, s.commenter_token);
+    await told(3);
+    // comments the AI leaves arrive the same way, all at once
+    await http('POST', `${B}/ai/critique`, s.commenter_token);
+    await until(() => onA.told === 4 && onB.told === 4);
+    expect(elsewhere.told).toBe(0);
+
+    // telling a board that nobody has open must not load it into memory
+    await http('POST', `/api/boards/${closed}/comments`, s.owner_token, { body: 'anyone here?' });
+    await new Promise((r) => setTimeout(r, 200));
+    expect([syncA, syncB].some((x) => x.rooms.rooms.has(closed))).toBe(false);
+    for (const x of [onA, onB, elsewhere]) x.p.destroy();
+  });
+
   it('survives browsers that drop out while their socket is being opened', async () => {
     process.env.PROXY_SYNC = '1'; // the api forwards /sync, as on a single-address host
     const { startApi } = await import('../../apps/api/src/index.js');

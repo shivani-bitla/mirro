@@ -1,11 +1,11 @@
-import React, { useEffect, useMemo, useState, useCallback } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { ArrowUp, Check, CornerDownRight, RotateCcw, X } from 'lucide-react';
 import { api } from '../api.js';
 import { Avatar, Time } from './kit.jsx';
 
 const TYPE_LABEL = { sticky: 'Sticky note', rect: 'Rectangle', ellipse: 'Ellipse', text: 'Text', connector: 'Connector', frame: 'Frame' };
 
-export default function CommentsPanel({ boardId, role, me, selection, store, onFocus, onCounts, hidden, bell }) {
+export default function CommentsPanel({ boardId, role, me, selection, store, onFocus, onCounts, hidden }) {
   const [comments, setComments] = useState([]);
   const [members, setMembers] = useState([]);
   const [draft, setDraft] = useState('');
@@ -15,14 +15,27 @@ export default function CommentsPanel({ boardId, role, me, selection, store, onF
   const canComment = role !== 'viewer';
   const target = selection.length === 1 ? selection[0] : null;
 
-  const load = useCallback(() => api(`/boards/${boardId}/comments`).then((r) => setComments(r.comments)).catch(() => {}), [boardId]);
-  // also when the bell rings, so that a comment is here by the time its notification is clicked
-  useEffect(() => { load(); }, [load, bell]);
+  const latest = useRef(0);
+  const load = useCallback(() => {
+    const n = ++latest.current; // answers can arrive out of order: only the newest one counts
+    api(`/boards/${boardId}/comments`).then((r) => n === latest.current && setComments(r.comments)).catch(() => {});
+  }, [boardId]);
   useEffect(() => {
     api(`/boards/${boardId}/members`).then((r) => setMembers(r.members)).catch(() => {});
-    const t = setInterval(load, 5000);
-    return () => clearInterval(t);
-  }, [boardId, load]);
+  }, [boardId]);
+  // The server says when comments change. We may miss that, so also look after every
+  // (re)connect, and on a slow timer that speeds up while there is no connection.
+  useEffect(() => {
+    let timer;
+    const check = () => {
+      clearTimeout(timer);
+      timer = setTimeout(check, store.synced ? 60_000 : 10_000);
+      load();
+    };
+    check();
+    const off = store.on((type) => (type === 'comments' || (type === 'status' && store.synced)) && check());
+    return () => { clearTimeout(timer); off(); };
+  }, [store, load]);
 
   useEffect(() => {
     const m = new Map();

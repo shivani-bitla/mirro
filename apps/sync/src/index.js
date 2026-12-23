@@ -16,7 +16,7 @@ import {
 } from '@mirro/shared';
 import { migrate, poolConfig } from '@mirro/shared/node';
 import { Persistence } from './persistence.js';
-import { RoomManager } from './rooms.js';
+import { RoomManager, MSG_COMMENTS_CHANGED } from './rooms.js';
 import { DeviceTracker } from './devices.js';
 import { Bells } from './bells.js';
 
@@ -158,8 +158,10 @@ async function handleHttp(req, res, { rooms, bells, pool, instanceId }) {
     return json(res, 200, { ok: true });
   }
   if (url.pathname === '/internal/notify' && req.method === 'POST') {
-    const { userIds } = await readBody(req);
+    const { boardId, userIds = [] } = await readBody(req);
     userIds.forEach((id) => bells.ring(id));
+    // only if the board is open here: no need to load it just to tell nobody
+    rooms.rooms.get(boardId)?.broadcast(Uint8Array.of(MSG_COMMENTS_CHANGED));
     return json(res, 200, { ok: true });
   }
   const m = url.pathname.match(/^\/internal\/boards\/([A-Za-z0-9_-]+)(\/.*)?$/);

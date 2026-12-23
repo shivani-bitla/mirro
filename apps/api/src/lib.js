@@ -95,8 +95,11 @@ function syncAll(path, body) {
  */
 export const disconnectUser = (userId) => syncAll('/internal/kick', { userId });
 
-/** Tell these users' open browsers that their notifications changed. */
-export const ringBells = (userIds) => syncAll('/internal/notify', { userIds });
+/**
+ * Tell open browsers to fetch again: everyone on this board its comments, and these users
+ * their notifications. Not awaited by the routes: what changed is already saved.
+ */
+export const announce = ({ boardId, userIds }) => syncAll('/internal/notify', { boardId, userIds });
 
 export function makeHandle(name, email) {
   const base = (name || email.split('@')[0]).toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 20) || 'user';

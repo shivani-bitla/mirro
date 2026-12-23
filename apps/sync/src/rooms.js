@@ -10,6 +10,8 @@ import { COMPACT_EVERY } from './persistence.js';
 export const MSG_SYNC = 0;
 export const MSG_AWARENESS = 1;
 export const MSG_QUERY_AWARENESS = 3;
+// ours, not part of y-websocket: "fetch this board's comments again" (store.js listens for it)
+export const MSG_COMMENTS_CHANGED = 4;
 
 // Redis envelope types
 const R_UPDATE = 0, R_AWARENESS = 1, R_SYNC_REQ = 2;
