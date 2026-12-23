@@ -8,6 +8,7 @@ import {
 } from '@mirro/shared';
 import { syncUrl, deviceId } from '../api.js';
 
+const UNDO_MS = 400; // edits closer together than this undo as one
 export const LOCAL = 'local-user'; // origin of this browser's own edits (the only ones it can undo)
 
 // people: every colour carries white text at 4.5:1 or better, and none is close to the selection blue
@@ -71,7 +72,7 @@ export class BoardStore {
     // restores the action's "reverted" flag.
     this.undoManager = new Y.UndoManager([this.objects, this.actions], {
       trackedOrigins: new Set([LOCAL]),
-      captureTimeout: 400,
+      captureTimeout: UNDO_MS,
     });
     this.undoManager.on('stack-item-added', (e) => {
       e.stackItem.meta.set('t', Date.now());
@@ -174,6 +175,17 @@ export class BoardStore {
   }
 
   stopCapturing() {
+    this.undoManager.stopCapturing();
+  }
+
+  /** Everything between these two is one undo step, however long it takes. */
+  beginStep() {
+    this.undoManager.stopCapturing();
+    this.undoManager.captureTimeout = Infinity;
+  }
+
+  endStep() {
+    this.undoManager.captureTimeout = UNDO_MS;
     this.undoManager.stopCapturing();
   }
 

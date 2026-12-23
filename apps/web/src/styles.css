@@ -70,6 +70,15 @@ select {
 select.quiet { border-color: transparent; }
 select.quiet:hover { border-color: var(--line-strong); }
 textarea { width: 100%; height: auto; padding: 9px 11px; resize: vertical; }
+/* the microphone in the corner of every text box */
+.mic { height: 30px; min-width: 30px; padding: 0 7px; gap: 6px; border: 0; background: none; color: var(--muted); }
+.mic:hover:not(:disabled) { color: var(--ink); }
+.mic.rec, .mic.rec:hover:not(:disabled) { background: var(--danger); color: #fff; }
+.mic kbd { font: inherit; font-size: 13px; font-weight: 400; opacity: .75; }
+.mic-box { position: relative; width: 100%; }
+.mic-box .mic { position: absolute; right: 6px; bottom: 6px; }
+.mic-box input { width: 100%; padding-right: 44px; }
+.mic-box textarea { display: block; padding-bottom: 38px; }
 input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 .field { display: flex; flex-direction: column; gap: 6px; font-weight: 500; }
 .field input { height: 42px; font-weight: 400; font-size: 15px; }
@@ -127,7 +136,8 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var
 .modal-head { display: flex; align-items: center; justify-content: space-between; margin-right: -8px; }
 .modal h3 { margin-top: 10px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
-.toasts { position: fixed; left: 50%; bottom: 24px; translate: -50% 0; z-index: 60; display: flex; flex-direction: column; gap: 8px; }
+.toasts { position: fixed; inset: auto auto 24px 50%; translate: -50% 0; z-index: 60; margin: 0; padding: 0; border: 0; background: none; overflow: visible; flex-direction: column; gap: 8px; }
+.toasts:popover-open { display: flex; }
 .toast { background: var(--ink); color: #fff; padding: 10px 16px; border-radius: 10px; box-shadow: var(--shadow-2); }
 
 /* ---------- sign in ---------- */
@@ -227,6 +237,8 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var
 .panel-rail { right: 14px; top: 14px; padding: 5px; display: flex; flex-direction: column; gap: 2px; }
 .panel-rail [data-tip]::after { left: auto; right: calc(100% + 12px); }
 
+.editor-mic { z-index: 4; border-radius: var(--radius); }
+
 .selbar { top: 14px; left: 50%; translate: -50% 0; padding: 6px 10px; display: flex; gap: 6px; align-items: center; }
 .selbar .sep { height: 22px; margin: 0 4px; border-left: 1px solid var(--line); }
 .selbar .tool { width: 34px; height: 34px; }
@@ -241,7 +253,14 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var
 .empty-hint b { font-size: 18px; color: var(--ink); }
 .starters { position: absolute; bottom: 72px; left: 50%; translate: -50% 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; width: max-content; max-width: calc(100% - 32px); }
 .starters span { margin-right: 6px; }
-.voice-banner { position: absolute; bottom: 72px; left: 50%; translate: -50% 0; max-width: min(560px, calc(100% - 160px)); padding: 10px 16px; display: flex; align-items: center; gap: 10px; background: var(--ink); color: #fff; border-radius: 12px; box-shadow: var(--shadow-2); }
+.voice-bar { position: absolute; bottom: 72px; left: 50%; translate: -50% 0; z-index: 5; width: min(620px, calc(100% - 160px)); padding: 8px 8px 8px 16px; display: flex; align-items: center; gap: 10px; background: var(--ink); color: #fff; border-radius: 12px; box-shadow: var(--shadow-2); }
+.voice-words { flex: 1; min-width: 0; margin-right: 6px; }
+.voice-kinds { display: flex; gap: 2px; }
+.voice-bar button { height: 34px; flex: none; }
+.voice-bar .tool { width: 34px; }
+.voice-bar .tool:hover:not([aria-pressed="true"]) { background: rgb(255 255 255 / .14); }
+.voice-bar .tool[aria-pressed="true"], .voice-bar .tool[aria-pressed="true"]:hover { background: #fff; color: var(--ink); }
+.voice-bar > button { color: var(--ink); border-color: transparent; }
 .rec-dot { width: 10px; height: 10px; flex: none; border-radius: 50%; background: #ff5a4d; }
 
 /* ---------- side panel ---------- */
@@ -269,7 +288,8 @@ label.switch { white-space: nowrap; cursor: pointer; }
 .thread-actions { display: flex; gap: 16px; padding-left: 38px; font-size: 13px; }
 .composer { position: sticky; bottom: -16px; margin: 0 -18px -16px; padding: 12px 18px 16px; display: flex; flex-direction: column; gap: 8px; background: var(--surface); border-top: 1px solid var(--line); }
 .composer-box { position: relative; }
-.composer-box textarea { display: block; padding-right: 46px; resize: none; }
+.composer-box textarea { display: block; padding-bottom: 42px; resize: none; }
+.composer-box .mic { position: absolute; right: 43px; bottom: 7px; }
 .send.primary { position: absolute; right: 7px; bottom: 7px; width: 30px; height: 30px; padding: 0; }
 .replying { display: flex; align-items: center; justify-content: space-between; font-size: 13px; color: var(--muted); }
 .replying .icon-btn { width: 24px; height: 24px; }
@@ -279,9 +299,9 @@ label.switch { white-space: nowrap; cursor: pointer; }
 .ai-actions section { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 13px 14px; border-top: 1px solid var(--line); }
 .ai-actions section:first-child { border-top: 0; }
 .ai-actions section > svg { color: var(--accent); flex: none; }
-.ai-actions button { height: 32px; padding: 0 11px; }
-.ai-draw textarea { margin-top: 4px; }
-.ai-draw button { margin-left: auto; }
+.ai-actions button:not(.mic) { height: 32px; padding: 0 11px; }
+.ai-draw .mic-box { margin-top: 4px; }
+.ai-draw button:not(.mic) { margin-left: auto; }
 .entry { padding: 10px 0; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
 .entry-head { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .entry.reverted { opacity: .6; }
@@ -340,7 +360,14 @@ label.switch { white-space: nowrap; cursor: pointer; }
   .topbar { gap: 4px; padding: 0 8px; }
   .topbar > .menu-wrap > button:not(.icon-btn, .avatar-btn) { width: 36px; padding: 0; }
   .topbar > .menu-wrap > button:not(.icon-btn, .avatar-btn) svg + svg, .topbar > .menu-wrap > button .wide-only + svg { display: none; }
+  .voice-bar { left: 70px; right: 8px; translate: none; width: auto; flex-wrap: wrap; }
+  .voice-words { flex-basis: calc(100% - 40px); }
+  .voice-kinds { margin-right: auto; }
   .selbar { flex-wrap: wrap; justify-content: center; width: calc(100% - 84px); left: auto; right: 8px; translate: none; }
+}
+/* touch screens: a tooltip would stay after a tap, and there is no Alt key */
+@media (hover: none) {
+  [data-tip]::after, .mic kbd { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }

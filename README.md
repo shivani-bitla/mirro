@@ -9,7 +9,7 @@ An infinite, multiplayer whiteboard for retros, brainstorms and system design se
 - **Persistence and history**: snapshot plus incremental-update storage with compaction, autosaved and named versions, restore (itself undoable).
 - **Comments**: threads on objects or the board, @mentions, reply and mention notifications that arrive at once, resolve and reopen.
 - **AI facilitator**: cluster, text to diagram, summary with action items, design critique. Runs asynchronously with progress; results land as one CRDT edit that everyone sees and anyone with edit rights can undo.
-- **Extras**: PNG, SVG and PDF export; retro, user journey and system design templates; voice to sticky notes; two sync instances scaled out with Redis pub/sub.
+- **Extras**: PNG, SVG and PDF export; retro, user journey and system design templates; voice to sticky notes, and voice typing in every shape, comment and AI prompt (Chrome and Safari); two sync instances scaled out with Redis pub/sub.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for how it works (conflict resolution, storage, undoable AI edits) and [DEPLOY.md](DEPLOY.md) to run it on Railway.
 
@@ -84,6 +84,7 @@ node tests/load/eval-load.js 1000 50   # 1,000 concurrent REST writes from sever
 | `tests/unit/crdt.test.js` | Field-level merges, same-field convergence, character-level text merge, offline creates, delete vs. edit, AI apply/revert (including keeping later human edits), restore as an undoable forward diff. |
 | `tests/unit/devices.test.js` | What a device is missing: nothing, only the latest changes, or a deletion. |
 | `tests/integration/stack.test.js` | Real Postgres and Redis with **two sync instances**: role matrix, 120 concurrent REST writes visible on both instances, read-only sockets can't write, snapshot compaction and reload, version restore and undo, mentions and reply notifications, async AI jobs, share links and their expiry, ownership handover, removing someone from a workspace, device tracking (offline, stalled, returning and removed devices). |
+| `tests/e2e/voice.spec.mjs` | Voice typing with a simulated speech service: new notes and shapes, text inside objects, comments, the AI prompt and dialogs, one microphone at a time, undo by sentence, and what happens when it is refused, silent or missing. |
 | `tests/e2e/ownership.spec.mjs` | Handing over a board and a workspace, and removing someone, with the other person's open board following at once. |
 | `tests/e2e/realtime.spec.mjs` | Six real browsers plus 40 REST writers editing one board with no lost edits, concurrent moves and patches, offline edits merging on reconnect, a viewer forging raw CRDT updates, Ctrl+Z on an AI result propagating to other browsers, notifications jumping to their comment, and a 2,000-object board loading in under 2 s with smooth frames. |
 

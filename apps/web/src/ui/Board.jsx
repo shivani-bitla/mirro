@@ -1,4 +1,4 @@
-import React, { useEffect, useReducer, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useMemo, useReducer, useRef, useState, useCallback } from 'react';
 import {
   BringToFront, ChevronDown, Circle, Download, Frame, Hand, History, LayoutTemplate, Maximize, MessageSquare, Mic, Minus,
   MousePointer2, MoveUpRight, Plus, Redo2, SendToBack, Share2, Square, StickyNote, Trash2, Type, Undo2, WandSparkles, X,
@@ -18,7 +18,8 @@ import AccountMenu from './AccountMenu.jsx';
 import { Avatar, Menu, plural, roleLabel } from './kit.jsx';
 import { Mark } from './icons.jsx';
 import { askConfirm, askText } from './overlays.jsx';
-import { useVoiceStickies } from './voice.js';
+import { MicButton, VoiceBar, useBoardVoice } from './Mic.jsx';
+import { VOICE_KEY, endVoice, voiceSupported } from './voice.js';
 
 const TOOLS = [
   ['select', MousePointer2, 'Select', 'V'], ['hand', Hand, 'Pan', 'H'], null,
@@ -38,7 +39,7 @@ export default function Board({ boardId, user, onLogout }) {
   const ctlRef = useRef(null);
   const canvasRef = useRef(null);
   const hostRef = useRef(null);
-  const [ui, setUi] = useState({ selection: [], tool: 'select', zoom: 1 });
+  const [ui, setUi] = useState({ selection: [], tool: 'select', zoom: 1, editor: null, micSpot: null });
   const [status, setStatus] = useState('connecting');
   const [peers, setPeers] = useState([]);
   const [panel, setPanel] = useState(() => (matchMedia(SMALL_SCREEN).matches ? null : 'comments'));
@@ -63,7 +64,7 @@ export default function Board({ boardId, user, onLogout }) {
     const onAw = () => setPeers(s.peers());
     s.awareness.on('change', onAw);
     const stopWatching = reloadWhenStale(() => s.synced && s.status === 'connected');
-    return () => { stopWatching(); off(); s.awareness.off('change', onAw); s.destroy(); setStore(null); };
+    return () => { endVoice('board'); stopWatching(); off(); s.awareness.off('change', onAw); s.destroy(); setStore(null); };
   }, [meta?.role, boardId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -91,7 +92,8 @@ export default function Board({ boardId, user, onLogout }) {
     return () => { clearInterval(t); offLink(); window.removeEventListener('hashchange', followLink); ctl.destroy(); ctlRef.current = null; };
   }, [store]);
 
-  const voice = useVoiceStickies(store, ctlRef);
+  const voice = useBoardVoice(store, ctlRef, ui);
+  const editorBox = useMemo(() => ({ current: ui.editor }), [ui.editor]);
 
   const ctl = ctlRef.current;
   const ro = !store || store.readOnly;
@@ -158,7 +160,7 @@ export default function Board({ boardId, user, onLogout }) {
     ctl.camChanged();
   };
   const fill = sel.length && sel.every((o) => o.fill === sel[0].fill) ? sel[0].fill : null;
-  const isEmpty = store && store.synced && store.cache.size === 0 && !ro;
+  const isEmpty = !voice.adding && store && store.synced && store.cache.size === 0 && !ro;
 
   return (
     <div className="board">
@@ -213,15 +215,15 @@ export default function Board({ boardId, user, onLogout }) {
                   disabled={ro && !['select', 'hand'].includes(t)} onClick={() => ctl?.setTool(t)}><Icon size={19} strokeWidth={1.8} /></button>
               );
             })}
-            <button className={`tool ${voice.listening ? 'rec' : ''}`} aria-pressed={voice.listening} aria-label="Voice to sticky notes"
-              data-tip={voice.supported ? 'Voice to sticky notes' : 'Voice needs Chrome, Edge or Safari'}
-              disabled={ro || !voice.supported} onClick={voice.toggle}><Mic size={19} strokeWidth={1.8} /></button>
+            <button className={`tool ${voice.on ? 'rec' : ''}`} aria-pressed={voice.on} aria-label={voice.label} data-tip={voice.label} data-key={VOICE_KEY}
+              disabled={ro || !voiceSupported} onClick={voice.press}><Mic size={19} strokeWidth={1.8} /></button>
             <div className="sep" />
             <button className="tool" aria-label="Undo" data-tip="Undo" data-key="Ctrl Z" disabled={ro || !store?.canUndo()} onClick={() => store.undo()}><Undo2 size={19} strokeWidth={1.8} /></button>
             <button className="tool" aria-label="Redo" data-tip="Redo" data-key="Ctrl Shift Z" disabled={ro || !store?.canRedo()} onClick={() => store.redo()}><Redo2 size={19} strokeWidth={1.8} /></button>
           </div>
 
-          {voice.listening && <div className="voice-banner"><span className="rec-dot" />{voice.interim || 'Listening. Each sentence becomes a sticky note.'}</div>}
+          {voice.adding && <VoiceBar kind={voice.kind} make={voice.make} />}
+          {ui.editor && voiceSupported && <div className="editor-mic floating" style={ui.micSpot}><MicButton box={editorBox} label="Speak" /></div>}
 
           {sel.length > 0 && !ro && (
             <div className="selbar floating" role="toolbar" aria-label="Selection" onMouseDown={noFocus}>
