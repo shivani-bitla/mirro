@@ -4,6 +4,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import * as Y from 'yjs';
 import WebSocket from 'ws';
+import pg from 'pg';
 import { WebsocketProvider } from 'y-websocket';
 import { listObjects } from '@mirro/shared';
 
@@ -241,6 +242,48 @@ d('Mirro stack', () => {
     expect((await http('GET', `/api/boards/${s.board_id}`, u)).body.role).toBe('commenter');
     await http('DELETE', `/api/boards/${s.board_id}/share-links/${link.token}`, s.owner_token);
     expect((await http('POST', `/api/share/${link.token}/join`, u)).status).toBe(404);
+  });
+
+  it('share links always expire, and the owner can change when', async () => {
+    const t = (await http('POST', '/api/eval/session')).body;
+    const L = `/api/boards/${t.board_id}/share-links`;
+    const days = (iso) => (new Date(iso) - Date.now()) / 86400_000;
+    const guest = async (n) => (await http('POST', '/api/auth/register', null, { email: `exp${n}-${Date.now()}@t.io`, password: 'secret12', name: `Guest ${n}` })).body.token;
+    const join = async (token, user) => (await http('POST', `/api/share/${token}/join`, user)).status;
+
+    const link = (await http('POST', L, t.owner_token, { role: 'viewer' })).body;
+    expect(days(link.expires_at)).toBeCloseTo(7, 1);
+    const long = (await http('POST', L, t.owner_token, { role: 'viewer', expires_in_days: 90 })).body;
+    expect(days(long.expires_at)).toBeCloseTo(90, 1);
+    // there is no way to ask for a link that lasts forever
+    for (const bad of [null, 0, -1, 1.5, 366, '7']) {
+      expect((await http('POST', L, t.owner_token, { role: 'viewer', expires_in_days: bad })).status).toBe(400);
+      expect((await http('PATCH', `${L}/${link.token}`, t.owner_token, { expires_in_days: bad })).status).toBe(400);
+    }
+
+    const [early, late] = [await guest(1), await guest(2)];
+    expect(await join(link.token, early)).toBe(200);
+    const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+    try {
+      await pool.query("UPDATE share_links SET expires_at = now() - interval '1 second' WHERE token = $1", [link.token]);
+      const refused = await http('POST', `/api/share/${link.token}/join`, late);
+      expect([refused.status, refused.body.error]).toEqual([410, 'link_expired']);
+      expect((await http('GET', `/api/boards/${t.board_id}`, late)).status).toBe(404);
+      expect(await join(link.token, early)).toBe(200); // already a member: the link still opens the board
+      expect((await http('GET', L, t.owner_token)).body.links.map((l) => l.token)).toContain(link.token);
+
+      // only the owner can bring it back, and a revoked link stays revoked
+      expect((await http('PATCH', `${L}/${link.token}`, t.editor_token, { expires_in_days: 1 })).status).toBe(403);
+      const renewed = await http('PATCH', `${L}/${link.token}`, t.owner_token, { expires_in_days: 1 });
+      expect(days(renewed.body.expires_at)).toBeCloseTo(1, 1);
+      expect(await join(link.token, late)).toBe(200);
+      await http('DELETE', `${L}/${long.token}`, t.owner_token);
+      expect((await http('PATCH', `${L}/${long.token}`, t.owner_token, { expires_in_days: 1 })).status).toBe(404);
+
+      // links made before links expired have no date and keep working
+      await pool.query('UPDATE share_links SET expires_at = NULL WHERE token = $1', [link.token]);
+      expect(await join(link.token, await guest(3))).toBe(200);
+    } finally { await pool.end(); }
   });
 
   it('tracks devices on both sync instances and what still has to be pushed to each', async () => {

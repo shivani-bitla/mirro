@@ -1,16 +1,18 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { Check, Copy, Link2, Plus } from 'lucide-react';
 import { api } from '../api.js';
-import { Avatar, RoleSelect, roleLabel } from './kit.jsx';
+import { Avatar, RoleSelect, expiryLabel, isPast, plural, roleLabel } from './kit.jsx';
 import { Modal } from './overlays.jsx';
 
 const LINK_ROLES = ['editor', 'commenter', 'viewer'];
+const LINK_DAYS = [1, 7, 30, 90];
 
 export default function ShareDialog({ boardId, me, onClose }) {
   const [members, setMembers] = useState([]);
   const [links, setLinks] = useState([]);
   const [invite, setInvite] = useState({ email: '', role: 'editor' });
   const [linkRole, setLinkRole] = useState('viewer');
+  const [linkDays, setLinkDays] = useState(7);
   const [copied, setCopied] = useState(null);
   const [msg, setMsg] = useState(null);
   const load = useCallback(() => {
@@ -40,8 +42,12 @@ export default function ShareDialog({ boardId, me, onClose }) {
     setTimeout(() => setCopied((c) => (c === token ? null : c)), 2000);
   };
   const newLink = async () => {
-    const l = await api(`/boards/${boardId}/share-links`, { method: 'POST', body: { role: linkRole } });
+    const l = await api(`/boards/${boardId}/share-links`, { method: 'POST', body: { role: linkRole, expires_in_days: linkDays } });
     copy(l.token);
+    load();
+  };
+  const setExpiry = async (t, days) => {
+    await api(`/boards/${boardId}/share-links/${t}`, { method: 'PATCH', body: { expires_in_days: days } });
     load();
   };
   const revoke = async (t) => { await api(`/boards/${boardId}/share-links/${t}`, { method: 'DELETE' }); load(); };
@@ -72,9 +78,12 @@ export default function ShareDialog({ boardId, me, onClose }) {
       </ul>
 
       <h3>Share links</h3>
+      <span className="muted">Anyone who signs in with the link</span>
       <div className="row">
-        <span className="muted">Anyone who signs in with the link</span>
         <RoleSelect value={linkRole} roles={LINK_ROLES} onChange={setLinkRole} />
+        <select aria-label="Link expires after" value={linkDays} onChange={(e) => setLinkDays(Number(e.target.value))}>
+          {LINK_DAYS.map((n) => <option key={n} value={n}>for {plural(n, 'day')}</option>)}
+        </select>
         <button type="button" onClick={newLink}><Plus size={16} />Create link</button>
       </div>
       {links.length > 0 && (
@@ -83,7 +92,11 @@ export default function ShareDialog({ boardId, me, onClose }) {
             <li key={l.token}>
               <Link2 size={18} className="muted" />
               <span className="who"><b>{roleLabel(l.role)}</b><code title={url(l.token)}>{url(l.token)}</code></span>
-              <button type="button" onClick={() => copy(l.token)}>{copied === l.token ? <><Check size={16} />Copied</> : <><Copy size={16} />Copy</>}</button>
+              <select className="quiet" aria-label="Change expiry" title={l.expires_at && new Date(l.expires_at).toLocaleString()} value="" onChange={(e) => setExpiry(l.token, Number(e.target.value))}>
+                <option value="" hidden>{expiryLabel(l.expires_at)}</option>
+                {LINK_DAYS.map((n) => <option key={n} value={n}>{plural(n, 'day')} from now</option>)}
+              </select>
+              <button type="button" disabled={isPast(l.expires_at)} onClick={() => copy(l.token)}>{copied === l.token ? <><Check size={16} />Copied</> : <><Copy size={16} />Copy</>}</button>
               <button type="button" className="link" onClick={() => revoke(l.token)}>Revoke</button>
             </li>
           ))}

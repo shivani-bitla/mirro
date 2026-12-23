@@ -50,6 +50,22 @@ test('6 browsers + REST editing concurrently converge with no lost edits', async
   for (const c of clients) await c.ctx.close();
 });
 
+test('the owner picks when a share link expires and can change it', async ({ browser, request }) => {
+  const s = await evalSession(request);
+  const { ctx, page } = await openBoard(browser, s, 'owner');
+  const links = async () => (await (await request.get(`/api/boards/${s.board_id}/share-links`, { headers: { authorization: `Bearer ${s.owner_token}` } })).json()).links;
+  const daysLeft = async () => Math.round((new Date((await links())[0]?.expires_at) - Date.now()) / 86400_000);
+  await page.getByRole('button', { name: 'Share' }).click();
+  await page.getByLabel('Link expires after').selectOption('30');
+  await page.getByRole('button', { name: 'Create link' }).click();
+  await expect(page.getByLabel('Change expiry')).toContainText(/Expires .*\d{4}/);
+  expect(await daysLeft()).toBe(30);
+  await page.getByLabel('Change expiry').selectOption('1');
+  await expect(page.getByLabel('Change expiry')).toContainText('Expires in 24 h');
+  expect(await daysLeft()).toBe(1);
+  await ctx.close();
+});
+
 test('concurrent moves of the same object and REST patches converge', async ({ browser, request }) => {
   const s = await evalSession(request);
   const { id } = await (await request.post(`/api/boards/${s.board_id}/objects`, {

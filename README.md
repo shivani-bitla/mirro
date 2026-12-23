@@ -5,7 +5,7 @@ An infinite, multiplayer whiteboard for retros, brainstorms and system design se
 - **Realtime and offline**: Yjs CRDT over WebSockets, live cursors and selections, IndexedDB offline cache, reconnect and merge.
 - **Canvas**: infinite pan and zoom; sticky notes, rectangles, ellipses, text, connectors and frames; select, multi-select, move, resize, copy/paste, z-order, colours; per-user undo and redo.
 - **Sign-in**: email and password, Google, GitHub, Facebook and Microsoft via Better Auth, with several accounts linkable to one user.
-- **Workspaces and roles**: owner, editor, commenter and viewer, enforced on the server (HTTP and WebSocket); invites and revocable share links.
+- **Workspaces and roles**: owner, editor, commenter and viewer, enforced on the server (HTTP and WebSocket); invites, and share links that always expire and can be revoked.
 - **Persistence and history**: snapshot plus incremental-update storage with compaction, autosaved and named versions, restore (itself undoable).
 - **Comments**: threads on objects or the board, @mentions, reply and mention notifications, resolve and reopen.
 - **AI facilitator**: cluster, text to diagram, summary with action items, design critique. Runs asynchronously with progress; results land as one CRDT edit that everyone sees and anyone with edit rights can undo.
@@ -64,7 +64,7 @@ To open a board in a browser as one of those users: `https://<host>/#/b/<board_i
 
 Auth: Better Auth is mounted at `/api/ba/*` (sign-up/sign-in/email, sign-in/social, link-social, list-accounts, unlink-account, sign-out). `GET /api/auth/token` exchanges its session cookie for a Mirro bearer token; `GET /api/auth/providers` lists enabled providers; `POST /api/auth/register` and `POST /api/auth/login` are JSON shortcuts that return a token directly; `GET /api/auth/me`.
 Workspaces: `GET/POST /api/workspaces`, `GET/POST /api/workspaces/:id/members`, `GET /api/workspaces/:id/boards`.
-Boards: `POST /api/boards`, `GET/PATCH/DELETE /api/boards/:id`, `GET/POST /api/boards/:id/members`, `DELETE /api/boards/:id/members/:userId`, `GET /api/boards/:id/devices` (which devices have the board, and which still need updates; owner only), `GET/POST /api/boards/:id/share-links`, `DELETE /api/boards/:id/share-links/:token`, `POST /api/share/:token/join`.
+Boards: `POST /api/boards`, `GET/PATCH/DELETE /api/boards/:id`, `GET/POST /api/boards/:id/members`, `DELETE /api/boards/:id/members/:userId`, `GET /api/boards/:id/devices` (which devices have the board, and which still need updates; owner only), `GET/POST /api/boards/:id/share-links` (`{role, expires_in_days}`, 1 to 365, 7 if left out), `PATCH/DELETE /api/boards/:id/share-links/:token`, `POST /api/share/:token/join`.
 Comments: `GET/POST /api/boards/:id/comments`, `PATCH/DELETE /api/boards/:id/comments/:cid`; `GET /api/notifications`, `POST /api/notifications/read`.
 History: `GET/POST /api/boards/:id/versions`, `GET /api/boards/:id/versions/:vid/objects`, `POST /api/boards/:id/versions/:vid/restore`.
 AI: `POST /api/boards/:id/ai/{cluster|diagram|summary|critique}` returns `{job_id}`; `GET /api/ai/jobs/:job_id`; `GET /api/boards/:id/ai/jobs`; `GET /api/boards/:id/actions`; `POST /api/boards/:id/actions/:actionId/revert`.
@@ -82,7 +82,7 @@ node tests/load/eval-load.js 1000 50   # 1,000 concurrent REST writes from sever
 |---|---|
 | `tests/unit/crdt.test.js` | Field-level merges, same-field convergence, character-level text merge, offline creates, delete vs. edit, AI apply/revert (including keeping later human edits), restore as an undoable forward diff. |
 | `tests/unit/devices.test.js` | What a device is missing: nothing, only the latest changes, or a deletion. |
-| `tests/integration/stack.test.js` | Real Postgres and Redis with **two sync instances**: role matrix, 120 concurrent REST writes visible on both instances, read-only sockets can't write, snapshot compaction and reload, version restore and undo, mentions and reply notifications, async AI jobs, share links, device tracking (offline, stalled, returning and removed devices). |
+| `tests/integration/stack.test.js` | Real Postgres and Redis with **two sync instances**: role matrix, 120 concurrent REST writes visible on both instances, read-only sockets can't write, snapshot compaction and reload, version restore and undo, mentions and reply notifications, async AI jobs, share links and their expiry, device tracking (offline, stalled, returning and removed devices). |
 | `tests/e2e/realtime.spec.mjs` | Six real browsers plus 40 REST writers editing one board with no lost edits, concurrent moves and patches, offline edits merging on reconnect, a viewer forging raw CRDT updates, Ctrl+Z on an AI result propagating to other browsers, notifications jumping to their comment, and a 2,000-object board loading in under 2 s with smooth frames. |
 
 CI runs all three suites on every push (`.github/workflows/ci.yml`).

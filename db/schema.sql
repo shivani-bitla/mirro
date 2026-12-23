@@ -46,8 +46,10 @@ CREATE TABLE IF NOT EXISTS share_links (
   role TEXT NOT NULL CHECK (role IN ('editor','commenter','viewer')),
   created_by TEXT REFERENCES users(id),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ,               -- NULL only on links made before links expired
   revoked_at TIMESTAMPTZ
 );
+ALTER TABLE share_links ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
 
 -- CRDT persistence: one compacted snapshot per board plus an append-only log of
 -- incremental Yjs updates written since. Loading = snapshot + every log row

@@ -107,7 +107,7 @@ Roles: `owner > editor > commenter > viewer`. A user's role on a board is the st
 
 - **HTTP**: every board route declares the minimum role (`requireBoardRole`). Non-members get 404 rather than 403, so board ids can't be probed.
 - **WebSocket**: the sync server checks the JWT and role on upgrade. For viewers and commenters it drops every sync message except step 1 (a read request), so a modified client still can't write (tested by sending raw Yjs updates from a viewer browser). Changing someone's board or workspace role, or removing them, closes their sockets on every sync instance (`/internal/kick`); they reconnect with the new rights, or are refused.
-- **Share links** carry a role (editor, commenter, viewer), can be revoked, and never downgrade an existing member.
+- **Share links** carry a role (editor, commenter, viewer), always expire (7 days unless the owner picks 1 to 365), can be revoked, and never downgrade an existing member. The server compares `expires_at` with the database clock on every join, so nothing has to clean up old links. A link only controls joining: people who joined keep their role after it expires or is revoked, until the owner removes them. Links made before expiry existed have no date and keep working until the owner sets one or revokes them.
 
 ## Scaling realtime across instances (bonus)
 

@@ -1,6 +1,6 @@
 import express from 'express';
 import crypto from 'node:crypto';
-import { ROLES, roleAtLeast } from '@mirro/shared';
+import { ROLES, resolveRole, roleAtLeast } from '@mirro/shared';
 import { wrap, HttpError, id, requireBoardRole, sync, disconnectUser } from '../lib.js';
 import { createWorkspace } from './auth.js';
 
@@ -14,6 +14,14 @@ export async function createBoard(pool, { workspaceId, userId, title }) {
 async function workspaceRole(pool, wid, uid) {
   const { rows } = await pool.query('SELECT role FROM workspace_members WHERE workspace_id = $1 AND user_id = $2', [wid, uid]);
   return rows[0]?.role || null;
+}
+
+// Every share link expires. The owner picks how long it lasts and can change it later.
+function linkDays(days = 7) {
+  if (!Number.isInteger(days) || days < 1 || days > 365) {
+    throw new HttpError(400, 'invalid_expiry', 'expires_in_days must be a whole number from 1 to 365');
+  }
+  return days;
 }
 
 export default function boardRoutes(pool) {
@@ -142,16 +150,31 @@ export default function boardRoutes(pool) {
   // ---- share links ----
   r.get('/boards/:boardId/share-links', requireBoardRole(pool, 'owner'), wrap(async (req, res) => {
     const { rows } = await pool.query(
-      'SELECT token, role, created_at FROM share_links WHERE board_id = $1 AND revoked_at IS NULL ORDER BY created_at DESC', [req.params.boardId]);
+      'SELECT token, role, created_at, expires_at FROM share_links WHERE board_id = $1 AND revoked_at IS NULL ORDER BY created_at DESC', [req.params.boardId]);
     res.json({ links: rows });
   }));
 
   r.post('/boards/:boardId/share-links', requireBoardRole(pool, 'owner'), wrap(async (req, res) => {
     const role = req.body?.role || 'viewer';
     if (!['editor', 'commenter', 'viewer'].includes(role)) throw new HttpError(400, 'invalid_role');
+    const days = linkDays(req.body?.expires_in_days);
     const token = crypto.randomBytes(18).toString('base64url');
-    await pool.query('INSERT INTO share_links (token, board_id, role, created_by) VALUES ($1,$2,$3,$4)', [token, req.params.boardId, role, req.user.id]);
-    res.status(201).json({ token, role, path: `/#/s/${token}` });
+    const { rows } = await pool.query(
+      `INSERT INTO share_links (token, board_id, role, created_by, expires_at)
+       VALUES ($1,$2,$3,$4, now() + make_interval(days => $5)) RETURNING expires_at`,
+      [token, req.params.boardId, role, req.user.id, days]);
+    res.status(201).json({ token, role, expires_at: rows[0].expires_at, path: `/#/s/${token}` });
+  }));
+
+  // restarts the clock from now, so it also brings an expired link back
+  r.patch('/boards/:boardId/share-links/:token', requireBoardRole(pool, 'owner'), wrap(async (req, res) => {
+    const days = linkDays(req.body?.expires_in_days);
+    const { rows } = await pool.query(
+      `UPDATE share_links SET expires_at = now() + make_interval(days => $3)
+       WHERE token = $1 AND board_id = $2 AND revoked_at IS NULL RETURNING token, role, created_at, expires_at`,
+      [req.params.token, req.params.boardId, days]);
+    if (!rows[0]) throw new HttpError(404, 'invalid_link', 'This share link does not exist or was revoked');
+    res.json(rows[0]);
   }));
 
   r.delete('/boards/:boardId/share-links/:token', requireBoardRole(pool, 'owner'), wrap(async (req, res) => {
@@ -161,10 +184,15 @@ export default function boardRoutes(pool) {
 
   r.post('/share/:token/join', wrap(async (req, res) => {
     const { rows } = await pool.query(
-      `SELECT s.board_id, s.role FROM share_links s JOIN boards b ON b.id = s.board_id
+      `SELECT s.board_id, s.role, s.expires_at <= now() AS expired FROM share_links s JOIN boards b ON b.id = s.board_id
        WHERE s.token = $1 AND s.revoked_at IS NULL AND b.deleted_at IS NULL`, [req.params.token]);
     if (!rows[0]) throw new HttpError(404, 'invalid_link', 'This share link is invalid or was revoked');
-    const { board_id: bid, role } = rows[0];
+    const { board_id: bid, role, expired } = rows[0];
+    if (expired) {
+      // an expired link gives no access, but still opens the board for people who have it
+      if (await resolveRole(pool, bid, req.user.id)) return res.json({ board_id: bid });
+      throw new HttpError(410, 'link_expired', 'This share link has expired. Ask the board owner for a new one.');
+    }
     // never downgrade an existing membership through a link
     await pool.query(
       `INSERT INTO board_members (board_id, user_id, role) VALUES ($1,$2,$3)
