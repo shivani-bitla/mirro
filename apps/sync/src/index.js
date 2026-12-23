@@ -24,6 +24,26 @@ const PORT = Number(process.env.SYNC_PORT || process.env.PORT || 4001);
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret-change-me';
 const INTERNAL_TOKEN = process.env.INTERNAL_TOKEN || 'dev-internal-token';
 
+const LINK_CHECK_MS = 2000;
+
+/**
+ * A share link expires without anybody calling the api, so look for open boards of people
+ * whose link has ended and close them. They reconnect with the role they have left, if any.
+ */
+async function closeEndedLinks(pool, rooms) {
+  const open = [...rooms.rooms.values()].filter((room) => room.conns.size).map((room) => room.boardId);
+  if (!open.length) return;
+  const { rows } = await pool.query(
+    `SELECT DISTINCT s.board_id, l.user_id FROM share_links s JOIN share_link_members l ON l.token = s.token
+     WHERE s.board_id = ANY($1) AND (s.expires_at <= now() OR s.revoked_at IS NOT NULL)`, [open]);
+  for (const { board_id: boardId, user_id: userId } of rows) {
+    const mine = () => [...(rooms.rooms.get(boardId)?.conns.values() || [])].filter((c) => c.user.id === userId);
+    if (!mine().length) continue;
+    const role = await resolveRole(pool, boardId, userId);
+    if (mine().some((c) => c.role !== role)) rooms.rooms.get(boardId).kickUser(userId);
+  }
+}
+
 export async function startSync({ port = PORT, log = console } = {}) {
   const instanceId = process.env.INSTANCE_ID || `sync-${crypto.randomBytes(3).toString('hex')}`;
   const pool = new pg.Pool(poolConfig());
@@ -45,6 +65,7 @@ export async function startSync({ port = PORT, log = console } = {}) {
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: 20 * 1024 * 1024 });
   server.on('upgrade', async (req, socket, head) => {
+    socket.on('error', () => socket.destroy()); // it can drop while we check the role
     try {
       const url = new URL(req.url, 'http://x');
       const forBell = url.pathname === '/sync/me/notifications';
@@ -67,7 +88,7 @@ export async function startSync({ port = PORT, log = console } = {}) {
       const role = await resolveRole(pool, boardId, payload.sub);
       if (!role) throw Object.assign(new Error('forbidden'), { code: 403 });
       const room = await rooms.get(boardId);
-      accept((ws) => room.addConn(ws, { user: { id: payload.sub, name: payload.name }, readOnly: !canEdit(role), deviceId: url.searchParams.get('device') }));
+      accept((ws) => room.addConn(ws, { user: { id: payload.sub, name: payload.name }, role, readOnly: !canEdit(role), deviceId: url.searchParams.get('device') }));
     } catch (e) {
       const code = e.code || 500;
       socket.write(`HTTP/1.1 ${code} ${http.STATUS_CODES[code]}\r\nConnection: close\r\n\r\n`);
@@ -84,11 +105,20 @@ export async function startSync({ port = PORT, log = console } = {}) {
     }
   }, 30000);
 
+  let checking = false;
+  const links = setInterval(async () => {
+    if (checking) return;
+    checking = true;
+    await closeEndedLinks(pool, rooms).catch((e) => log.warn('[sync] checking share links:', e.message));
+    checking = false;
+  }, LINK_CHECK_MS);
+
   await new Promise((r) => server.listen(port, r));
   log.info?.(`[sync ${instanceId}] listening on :${port}`);
 
   const close = async () => {
     clearInterval(ping);
+    clearInterval(links);
     await rooms.shutdown();
     bells.shutdown();
     await new Promise((r) => server.close(r));

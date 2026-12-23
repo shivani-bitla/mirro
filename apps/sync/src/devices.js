@@ -61,7 +61,7 @@ export class DeviceTracker {
               d.online AND d.last_seen_at > now() - interval '75 seconds' AS online
        FROM board_devices d JOIN users u ON u.id = d.user_id JOIN boards b ON b.id = d.board_id
        WHERE d.board_id = $1 AND d.last_seen_at > now() - interval '30 days'
-         AND (EXISTS (SELECT 1 FROM board_members m WHERE m.board_id = b.id AND m.user_id = d.user_id)
+         AND (EXISTS (SELECT 1 FROM board_access m WHERE m.board_id = b.id AND m.user_id = d.user_id)
            OR EXISTS (SELECT 1 FROM workspace_members w WHERE w.workspace_id = b.workspace_id AND w.user_id = d.user_id))
        ORDER BY online DESC, d.last_seen_at DESC`, [boardId]);
     const current = Y.snapshot(doc);

@@ -46,8 +46,32 @@ CREATE TABLE IF NOT EXISTS share_links (
   role TEXT NOT NULL CHECK (role IN ('editor','commenter','viewer')),
   created_by TEXT REFERENCES users(id),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ,               -- NULL only on links made before links expired
   revoked_at TIMESTAMPTZ
 );
+ALTER TABLE share_links ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS share_links_board_idx ON share_links (board_id);
+
+-- Who joined through which link. The role stays on the link, so it ends when the link does.
+CREATE TABLE IF NOT EXISTS share_link_members (
+  token TEXT REFERENCES share_links(token) ON DELETE CASCADE,
+  user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+  joined_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (token, user_id)
+);
+CREATE INDEX IF NOT EXISTS share_link_members_user_idx ON share_link_members (user_id);
+
+-- Everyone who can open a board right now without being in its workspace: the strongest of
+-- their own role and the links they joined through that still work. Read access from here,
+-- not from board_members.
+CREATE OR REPLACE VIEW board_access AS
+  SELECT DISTINCT ON (board_id, user_id) board_id, user_id, role, via_link, expires_at FROM (
+    SELECT board_id, user_id, role, FALSE AS via_link, NULL::timestamptz AS expires_at FROM board_members
+    UNION ALL
+    SELECT s.board_id, l.user_id, s.role, TRUE, s.expires_at FROM share_link_members l JOIN share_links s ON s.token = l.token
+    WHERE s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > now())
+  ) a
+  ORDER BY board_id, user_id, array_position(ARRAY['viewer','commenter','editor','owner'], role) DESC, via_link, expires_at DESC NULLS FIRST;
 
 -- CRDT persistence: one compacted snapshot per board plus an append-only log of
 -- incremental Yjs updates written since. Loading = snapshot + every log row

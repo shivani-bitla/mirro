@@ -43,6 +43,8 @@ export function RoleSelect({ value, onChange, roles = ROLES, ...rest }) {
   );
 }
 
+export const shortDate = (d) => d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+
 export function timeAgo(iso) {
   const d = new Date(iso);
   const s = (Date.now() - d.getTime()) / 1000;
@@ -50,7 +52,17 @@ export function timeAgo(iso) {
   if (s < 3600) return `${Math.floor(s / 60)} min ago`;
   if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
   if (s < 7 * 86400) return `${Math.floor(s / 86400)} d ago`;
-  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+  return shortDate(d);
+}
+
+export const isPast = (iso) => Boolean(iso) && new Date(iso) <= new Date();
+
+/** When a share link stops working. Links made before links expired have no date. */
+export function expiryLabel(iso) {
+  if (!iso) return 'Never expires';
+  if (isPast(iso)) return 'Expired';
+  const hours = (new Date(iso) - Date.now()) / 3600_000;
+  return hours <= 24 ? `Expires in ${Math.ceil(hours)} h` : `Expires ${shortDate(new Date(iso))}`;
 }
 
 export function Time({ at }) {

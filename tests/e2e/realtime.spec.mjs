@@ -50,6 +50,35 @@ test('6 browsers + REST editing concurrently converge with no lost edits', async
   for (const c of clients) await c.ctx.close();
 });
 
+test('the owner picks when a share link expires, and revoking it closes the boards of people who used it', async ({ browser, request }) => {
+  const s = await evalSession(request);
+  const { ctx, page } = await openBoard(browser, s, 'owner');
+  const links = async () => (await (await request.get(`/api/boards/${s.board_id}/share-links`, { headers: { authorization: `Bearer ${s.owner_token}` } })).json()).links;
+  const daysLeft = async () => Math.round((new Date((await links())[0]?.expires_at) - Date.now()) / 86400_000);
+  await page.getByRole('button', { name: 'Share' }).click();
+  await page.getByLabel('Link expires after').selectOption('30');
+  await page.getByRole('button', { name: 'Create link' }).click();
+  await expect(page.getByLabel('Change expiry')).toContainText(/Expires .*\d{4}/);
+  expect(await daysLeft()).toBe(30);
+  await page.getByLabel('Change expiry').selectOption('1');
+  await expect(page.getByLabel('Change expiry')).toContainText('Expires in 24 h');
+  expect(await daysLeft()).toBe(1);
+
+  const { token } = await (await request.post('/api/auth/register', { data: { email: `guest${Date.now()}@t.io`, password: 'secret12', name: 'Guest' } })).json();
+  const guest = await (await browser.newContext()).newPage();
+  await guest.goto(`/#/s/${(await links())[0].token}?token=${token}`);
+  await expect(guest.locator('.status')).toHaveText('Live');
+  await page.getByRole('button', { name: 'Close' }).last().click();
+  await page.getByRole('button', { name: 'Share' }).click();
+  await expect(page.locator('.people li', { hasText: 'Guest' })).toContainText('By link until');
+  await page.locator('.links').getByRole('button', { name: 'Revoke' }).click();
+  await page.getByRole('dialog', { name: 'Revoke this link?' }).getByRole('button', { name: 'Revoke' }).click();
+  await expect(guest.getByRole('heading', { name: "This board can't be opened" })).toBeVisible();
+  await expect(page.locator('.people li', { hasText: 'Guest' })).toHaveCount(0);
+  await guest.context().close();
+  await ctx.close();
+});
+
 test('concurrent moves of the same object and REST patches converge', async ({ browser, request }) => {
   const s = await evalSession(request);
   const { id } = await (await request.post(`/api/boards/${s.board_id}/objects`, {

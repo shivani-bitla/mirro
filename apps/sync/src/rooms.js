@@ -28,7 +28,7 @@ export class Room {
     this.doc = new Y.Doc();
     this.awareness = new awarenessProtocol.Awareness(this.doc);
     this.awareness.setLocalState(null);
-    this.conns = new Map(); // ws -> { clientIds:Set, readOnly, user, device, asked:Map }
+    this.conns = new Map(); // ws -> { clientIds:Set, role, readOnly, user, device, asked:Map }
     this.confirmTimer = null;
     this.lastConfirm = 0;
     this.pings = 0;
@@ -140,9 +140,9 @@ export class Room {
     }
   }
 
-  addConn(ws, { user, readOnly, deviceId }) {
+  addConn(ws, { user, role, readOnly, deviceId }) {
     clearTimeout(this.unloadTimer);
-    const conn = { clientIds: new Set(), readOnly, user, device: this.manager.devices.identify(deviceId), asked: new Map() };
+    const conn = { clientIds: new Set(), role, readOnly, user, device: this.manager.devices.identify(deviceId), asked: new Map() };
     this.conns.set(ws, conn);
     this.manager.devices.seen(this.boardId, conn);
     ws.on('pong', (data) => this.onPong(ws, Number(data.toString())));

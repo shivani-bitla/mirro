@@ -1,16 +1,18 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { Check, Copy, Link2, Plus } from 'lucide-react';
 import { api } from '../api.js';
-import { Avatar, RoleSelect, roleLabel } from './kit.jsx';
+import { Avatar, RoleSelect, expiryLabel, isPast, plural, roleLabel, shortDate } from './kit.jsx';
 import { Modal, askConfirm, toast } from './overlays.jsx';
 
 const LINK_ROLES = ['editor', 'commenter', 'viewer'];
+const LINK_DAYS = [1, 7, 30, 90];
 
 export default function ShareDialog({ boardId, me, onClose }) {
   const [members, setMembers] = useState([]);
   const [links, setLinks] = useState([]);
   const [invite, setInvite] = useState({ email: '', role: 'editor' });
   const [linkRole, setLinkRole] = useState('viewer');
+  const [linkDays, setLinkDays] = useState(7);
   const [copied, setCopied] = useState(null);
   const [msg, setMsg] = useState(null);
   const load = useCallback(() => {
@@ -56,11 +58,24 @@ export default function ShareDialog({ boardId, me, onClose }) {
     setTimeout(() => setCopied((c) => (c === token ? null : c)), 2000);
   };
   const newLink = async () => {
-    const l = await api(`/boards/${boardId}/share-links`, { method: 'POST', body: { role: linkRole } });
+    const l = await api(`/boards/${boardId}/share-links`, { method: 'POST', body: { role: linkRole, expires_in_days: linkDays } });
     copy(l.token);
     load();
   };
-  const revoke = async (t) => { await api(`/boards/${boardId}/share-links/${t}`, { method: 'DELETE' }); load(); };
+  const setExpiry = async (t, days) => {
+    await api(`/boards/${boardId}/share-links/${t}`, { method: 'PATCH', body: { expires_in_days: days } });
+    load();
+  };
+  const revoke = async (l) => {
+    const ok = !l.joined || await askConfirm({
+      title: 'Revoke this link?',
+      body: `${l.joined === 1 ? '1 person' : `${l.joined} people`} joined with it. They lose the access it gave them at once.`,
+      action: 'Revoke',
+    });
+    if (!ok) return;
+    await api(`/boards/${boardId}/share-links/${l.token}`, { method: 'DELETE' });
+    load();
+  };
 
   return (
     <Modal title="Share this board" width={560} onClose={onClose}>
@@ -76,7 +91,9 @@ export default function ShareDialog({ boardId, me, onClose }) {
         {members.map((m) => (
           <li key={m.id}>
             <Avatar id={m.id} name={m.name} size={34} />
-            <span className="who"><b>{m.name}{m.id === me.id ? ' (you)' : ''}</b><span className="muted small">{m.email || `@${m.handle}`}{m.source === 'workspace' ? ' · from the workspace' : ''}</span></span>
+            <span className="who"><b>{m.name}{m.id === me.id ? ' (you)' : ''}</b><span className="muted small">{m.email || `@${m.handle}`}{m.source === 'workspace' ? ' · from the workspace' : ''}</span>
+              {m.via_link && <span className="muted small">By link{m.expires_at ? ` until ${shortDate(new Date(m.expires_at))}` : ''}</span>}
+            </span>
             {m.source === 'board' && m.id !== me.id
               ? <RoleSelect className="quiet" value={m.role} onChange={(role) => setRole(m, role)} />
               : <span className="muted">{roleLabel(m.role)}</span>}
@@ -87,9 +104,12 @@ export default function ShareDialog({ boardId, me, onClose }) {
       </ul>
 
       <h3>Share links</h3>
+      <span className="muted">People who join with a link lose access when it ends. To keep someone, invite them by email.</span>
       <div className="row">
-        <span className="muted">Anyone who signs in with the link</span>
         <RoleSelect value={linkRole} roles={LINK_ROLES} onChange={setLinkRole} />
+        <select aria-label="Link expires after" value={linkDays} onChange={(e) => setLinkDays(Number(e.target.value))}>
+          {LINK_DAYS.map((n) => <option key={n} value={n}>for {plural(n, 'day')}</option>)}
+        </select>
         <button type="button" onClick={newLink}><Plus size={16} />Create link</button>
       </div>
       {links.length > 0 && (
@@ -97,9 +117,13 @@ export default function ShareDialog({ boardId, me, onClose }) {
           {links.map((l) => (
             <li key={l.token}>
               <Link2 size={18} className="muted" />
-              <span className="who"><b>{roleLabel(l.role)}</b><code title={url(l.token)}>{url(l.token)}</code></span>
-              <button type="button" onClick={() => copy(l.token)}>{copied === l.token ? <><Check size={16} />Copied</> : <><Copy size={16} />Copy</>}</button>
-              <button type="button" className="link" onClick={() => revoke(l.token)}>Revoke</button>
+              <span className="who"><b>{roleLabel(l.role)}{l.joined > 0 ? ` · ${l.joined} joined` : ''}</b><code title={url(l.token)}>{url(l.token)}</code></span>
+              <select className="quiet" aria-label="Change expiry" title={l.expires_at && new Date(l.expires_at).toLocaleString()} value="" onChange={(e) => setExpiry(l.token, Number(e.target.value))}>
+                <option value="" hidden>{expiryLabel(l.expires_at)}</option>
+                {LINK_DAYS.map((n) => <option key={n} value={n}>{plural(n, 'day')} from now</option>)}
+              </select>
+              <button type="button" disabled={isPast(l.expires_at)} onClick={() => copy(l.token)}>{copied === l.token ? <><Check size={16} />Copied</> : <><Copy size={16} />Copy</>}</button>
+              <button type="button" className="link" onClick={() => revoke(l)}>Revoke</button>
             </li>
           ))}
         </ul>

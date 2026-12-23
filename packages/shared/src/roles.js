@@ -14,10 +14,11 @@ export const canEdit = (role) => roleAtLeast(role, 'editor');
 export const canComment = (role) => roleAtLeast(role, 'commenter');
 
 // SQL used by api and sync to resolve a user's effective role on a board:
-// the strongest of their direct board membership and their workspace membership.
+// the strongest of their board access (their own role, or a share link that still works)
+// and their workspace membership.
 export const RESOLVE_ROLE_SQL = `
   SELECT
-    (SELECT role FROM board_members WHERE board_id = $1 AND user_id = $2) AS board_role,
+    (SELECT role FROM board_access WHERE board_id = $1 AND user_id = $2) AS board_role,
     (SELECT wm.role FROM workspace_members wm JOIN boards b ON b.workspace_id = wm.workspace_id
        WHERE b.id = $1 AND wm.user_id = $2) AS workspace_role,
     (SELECT 1 FROM boards WHERE id = $1 AND deleted_at IS NULL) AS board_exists`;

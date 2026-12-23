@@ -75,6 +75,8 @@ export async function startApi({ port = Number(process.env.API_PORT || process.e
     proxy.on('error', (_e, _req, socket) => socket?.destroy?.());
     let i = 0;
     server.on('upgrade', (req, socket, head) => {
+      // a browser that drops out before its socket is open; unhandled, it would stop the whole api
+      socket.on('error', () => socket.destroy());
       if (!req.url.startsWith('/sync/')) return socket.destroy();
       proxy.ws(req, socket, head, { target: targets[i++ % targets.length] });
     });
