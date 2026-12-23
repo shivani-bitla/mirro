@@ -221,3 +221,29 @@ test('a notification jumps to its comment, on a first visit and on a board that 
   await expect.poll(() => first.evaluate(() => [...(window.mirro?.ctl?.selection || [])])).toEqual([far]);
   await fresh.close();
 });
+
+test('a board link with a token wins over an earlier sign-in in the same browser', async ({ browser, request }) => {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  await page.goto('/');
+  const signUp = await ctx.request.post('/api/ba/sign-up/email', {
+    headers: { origin: new URL(page.url()).origin },
+    data: { email: `someone${Date.now()}@t.io`, password: 'password12', name: 'Someone' },
+  });
+  expect(signUp.status()).toBe(200);
+  const openAs = async (tab, s, role) => {
+    await tab.goto(`/#/b/${s.board_id}?token=${s[`${role}_token`]}`);
+    await tab.waitForFunction((id) => window.mirro?.store?.synced && window.mirro.store.boardId === id, s.board_id, { timeout: 10_000 });
+    return tab.evaluate(() => `${window.mirro.store.user.name.split(' ')[0]}, ${window.mirro.store.role}`);
+  };
+  // the session cookie is still there, but this tab's own token is missing or no longer valid
+  for (const stale of [null, 'expired']) {
+    await page.evaluate((t) => (t ? localStorage.setItem('mirro.token', t) : localStorage.removeItem('mirro.token')), stale);
+    const tab = await ctx.newPage();
+    expect(await openAs(tab, await evalSession(request), 'editor')).toBe('Editor, editor');
+    // and again in a tab that already has a board open
+    expect(await openAs(tab, await evalSession(request), 'viewer')).toBe('Viewer, viewer');
+    await tab.close();
+  }
+  await ctx.close();
+});
