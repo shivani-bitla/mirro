@@ -50,6 +50,8 @@ export class BoardStore {
       maxBackoffTime: 4000,
       resyncInterval: 20000,
     });
+    // message type 4 is MSG_COMMENTS_CHANGED in apps/sync/src/rooms.js
+    this.provider.messageHandlers[4] = () => this.emit('comments');
     this.awareness = this.provider.awareness;
     this.awareness.setLocalStateField('user', { id: user.id, name: user.name, color: colorFor(user.id) });
     this.provider.on('status', ({ status }) => {

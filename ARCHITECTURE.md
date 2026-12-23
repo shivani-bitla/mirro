@@ -94,14 +94,16 @@ This is reporting only. What is really sent is still decided by the Yjs handshak
 
 Per-user undo in general is `Y.UndoManager` with `trackedOrigins = {LOCAL}`: it only ever reverts edits made in this browser, never anybody else's.
 
-## How a notification arrives at once
+## How notifications and comments arrive at once
 
 1. `addComment` in the api saves the comment and one `notifications` row for each person mentioned or replied to.
 2. It then calls `/internal/notify` with their user ids on **every** sync instance, because their browsers may be connected to any of them. The worker does the same when a critique finishes, and so does marking as read, which clears the badge on a person's other devices.
 3. While someone is signed in, their page keeps a second WebSocket open, `/sync/me/notifications`. Sync holds these by user id (`apps/sync/src/bells.js`) and sends the word `changed` to the right ones.
-4. The browser fetches `GET /api/notifications` and redraws the bell. An open comments panel reloads too, so the comment is there when the notification is clicked.
+4. The browser fetches `GET /api/notifications` and redraws the bell.
 
-The message carries no content, so Postgres stays the only source of the list and the unread count, and a repeated or late message does no harm. A lost message does little: the browser also fetches on every reconnect, and once a minute (every 10 seconds while it has no connection, `apps/web/src/bell.js`).
+Comments use the same call. When one is added, edited, resolved or deleted, `/internal/notify` also carries the board id, and sync tells everyone who has that board open, mentioned or not. This goes over the board's own WebSocket as a message type of ours (`MSG_COMMENTS_CHANGED`) next to the Yjs ones, and the comments panel fetches the list again.
+
+The message carries no content, so Postgres stays the only source of the list and the unread count, and a repeated or late message does no harm. A lost message does little: the browser also fetches on every reconnect, and once a minute (every 10 seconds while it has no connection, `bell.js` and `CommentsPanel.jsx` in `apps/web/src`).
 
 This needed no faster store. Saving a notification through the api and reading it back takes about 20 ms in total. The wait of up to 10 seconds came from the browser only asking every 10 seconds. The bell now changes in about 30 ms on one machine, plus the network's travel time.
 

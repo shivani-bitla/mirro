@@ -22,11 +22,11 @@ async function sync(method, path, body) {
   return data;
 }
 
-/** Tell a user's open browsers that their notifications changed, on every sync instance (as in the api). */
-const ringBell = (userId) => Promise.allSettled(SYNC_URLS.map((base) => fetch(`${base}/internal/notify`, {
+/** Tell open browsers that a board's comments and a user's notifications changed, on every sync instance (as in the api). */
+const announce = (boardId, userId) => Promise.allSettled(SYNC_URLS.map((base) => fetch(`${base}/internal/notify`, {
   method: 'POST',
   headers: { 'x-internal-token': INTERNAL_TOKEN, 'content-type': 'application/json' },
-  body: JSON.stringify({ userIds: [userId] }),
+  body: JSON.stringify({ boardId, userIds: [userId] }),
 })));
 
 export async function processJob(pool, job, log = console) {
@@ -81,7 +81,7 @@ export async function processJob(pool, job, log = console) {
     await pool.query(
       "INSERT INTO notifications (id, user_id, board_id, kind, body, actor_name) VALUES ($1,$2,$3,'ai','Design critique finished: ' || $4 || ' comments','Mirro AI')",
       [`n_${Math.random().toString(36).slice(2, 14)}`, job.user_id, job.board_id, String(comments.length)]);
-    ringBell(job.user_id);
+    announce(job.board_id, job.user_id);
     result = { comments: comments.length, engine, fallback };
   } else {
     throw new Error(`unknown job kind ${job.kind}`);

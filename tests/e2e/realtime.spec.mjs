@@ -225,6 +225,39 @@ test('a mention reaches the bell at once, on a board and on the home page, and a
   await ctx.close();
 });
 
+test('everyone on a board sees comments change at once, without asking for them over and over', async ({ browser, request }) => {
+  const s = await evalSession(request);
+  const as = (role) => ({ headers: { authorization: `Bearer ${s[`${role}_token`]}` } });
+  const comments = `/api/boards/${s.board_id}/comments`;
+  const say = async (body, parent_id) => (await (await request.post(comments, { ...as('commenter'), data: { body, parent_id } })).json()).comment.id;
+
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  let board, asked = 0; // the page's end of its board connection, and how often it fetches the comments
+  await page.routeWebSocket((url) => url.pathname === `/sync/${s.board_id}`, (ws) => { board = ws; ws.connectToServer(); });
+  page.on('request', (r) => { if (r.url().endsWith(comments)) asked++; });
+  await page.goto(`/#/b/${s.board_id}?token=${s.viewer_token}`); // a viewer nobody mentions
+  await page.waitForFunction(() => window.mirro?.store?.synced);
+  await page.waitForTimeout(500);
+
+  asked = 0;
+  const thread = page.locator('.thread');
+  const id = await say('first');
+  await expect(thread.filter({ hasText: 'first' })).toBeVisible({ timeout: 1500 });
+  await say('a reply', id);
+  await expect(thread.filter({ hasText: 'a reply' })).toBeVisible({ timeout: 1500 });
+  await request.patch(`${comments}/${id}`, { ...as('commenter'), data: { resolved: true } });
+  await expect(thread).toHaveCount(0, { timeout: 1500 });
+  await page.waitForTimeout(6000);
+  expect(asked).toBe(3); // once for each change, and never while nothing happens
+
+  // what was missed while disconnected shows up on reconnecting
+  await board.close();
+  await say('missed');
+  await expect(thread.filter({ hasText: 'missed' })).toBeVisible({ timeout: 5000 });
+  await ctx.close();
+});
+
 test('a notification jumps to its comment, on a first visit and on a board that is already open', async ({ browser, request }) => {
   const s = await evalSession(request);
   const as = (role) => ({ headers: { authorization: `Bearer ${s[`${role}_token`]}` } });
