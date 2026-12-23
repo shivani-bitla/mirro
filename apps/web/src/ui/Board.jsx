@@ -48,7 +48,7 @@ export default function Board({ boardId, user, onLogout }) {
   const [bell, ringBell] = useReducer((n) => n + 1, 0);
 
   useEffect(() => {
-    api(`/boards/${boardId}`).then(setMeta).catch((e) => setError(e.message));
+    api(`/boards/${boardId}`).then(setMeta).catch(setError);
   }, [boardId]);
 
   useEffect(() => {
@@ -58,7 +58,7 @@ export default function Board({ boardId, user, onLogout }) {
     const off = s.on((type) => {
       if (type === 'status') setStatus(s.synced && s.status === 'connected' ? 'live' : s.status);
       if (type === 'undo' || type === 'actions' || type === 'objects') setTick((t) => t + 1);
-      if (type === 'permissions-changed') api(`/boards/${boardId}`).then(setMeta).catch((e) => setError(e.message));
+      if (type === 'permissions-changed') api(`/boards/${boardId}`).then(setMeta).catch(setError);
     });
     const onAw = () => setPeers(s.peers());
     s.awareness.on('change', onAw);
@@ -148,7 +148,7 @@ export default function Board({ boardId, user, onLogout }) {
   const onFocusObject = useCallback((id) => ctlRef.current?.focusObject(id), []);
   const onCounts = useCallback((m) => ctlRef.current?.setCommentCounts(m), []);
 
-  if (error) return <div className="center"><h1>This board can't be opened</h1><p className="muted">{error}</p><a className="button" href="#/">Back to all boards</a></div>;
+  if (error) return <div className="center"><h1>This board can't be opened</h1><p className="muted">{error.message}{error.status === 404 && `. You're signed in as ${user.name}; if it belongs to another account, sign in with that one.`}</p><a className="button" href="#/">Back to all boards</a></div>;
   if (!meta) return <div className="center muted">Opening board…</div>;
 
   const goToPeer = (p) => {

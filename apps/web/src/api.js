@@ -3,9 +3,28 @@ import { newId } from '@mirro/shared';
 const TOKEN_KEY = 'mirro.token';
 const DEVICE_KEY = 'mirro.device';
 
+/**
+ * Who this tab acts as. Signing in is shared by every tab of the browser, but a ?token=
+ * link counts only in the tab it was opened in: it can't replace someone's own sign-in,
+ * and several people's links can be open side by side. If nobody is signed in, new tabs
+ * use the first link too, so a visitor with only a link can open more of them.
+ */
 export const auth = {
-  get token() { return localStorage.getItem(TOKEN_KEY); },
-  set token(t) { t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY); },
+  get token() { return this.linkToken || localStorage.getItem(TOKEN_KEY); },
+  get linkToken() { return sessionStorage.getItem(TOKEN_KEY); },
+  useLink(token) {
+    sessionStorage.setItem(TOKEN_KEY, token);
+    if (!localStorage.getItem(TOKEN_KEY)) localStorage.setItem(TOKEN_KEY, token);
+  },
+  signIn(token) {
+    sessionStorage.removeItem(TOKEN_KEY);
+    localStorage.setItem(TOKEN_KEY, token);
+  },
+  /** Forget the token in use: the link's if there is one, which uncovers the person's own. */
+  drop() {
+    const { token } = this;
+    for (const store of [sessionStorage, localStorage]) if (store.getItem(TOKEN_KEY) === token) store.removeItem(TOKEN_KEY);
+  },
 };
 
 /** A random id kept in this browser, so the server can tell a user's devices apart. */
