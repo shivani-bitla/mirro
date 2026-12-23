@@ -104,7 +104,7 @@ d('Mirro stack', () => {
     expect(codes).toEqual(Array(8).fill(401));
   });
 
-  it('lets a group on one network sign up at once, and still limits sign-in there', async () => {
+  it('lets a group on one network sign up and sign in at once, and still limits sign-in there', async () => {
     // Better Auth only limits in production, so this uses the api's own options with the limit on
     const { betterAuth } = await import(createRequire(new URL('../../apps/api/src/index.js', import.meta.url)).resolve('better-auth'));
     const { authOptions } = await import('../../apps/api/src/betterAuth.js');
@@ -117,7 +117,8 @@ d('Mirro stack', () => {
     })).then((r) => r.status);
     const people = Array.from({ length: 12 }, (_, i) => ({ name: `Guest ${i}`, email: `guest${i}-${Date.now()}@t.io`, password: 'password12' }));
     expect(await Promise.all(people.map((p) => post('/sign-up/email', p)))).toEqual(Array(12).fill(200));
-    const signIns = await Promise.all(people.slice(0, 5).map(({ email, password }) => post('/sign-in/email', { email, password })));
+    const signIns = await Promise.all(people.map(({ email, password }) => post('/sign-in/email', { email, password })));
+    expect(signIns.filter((c) => c === 200)).toHaveLength(10);
     expect(signIns.filter((c) => c === 429)).toHaveLength(2);
   });
 
