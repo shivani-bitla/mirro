@@ -81,6 +81,19 @@ CREATE TABLE IF NOT EXISTS board_versions (
 );
 CREATE INDEX IF NOT EXISTS board_versions_board_idx ON board_versions (board_id, created_at DESC);
 
+-- Every device that has opened a board and the last version it confirmed having
+-- (an encoded Yjs snapshot). Comparing it with the live board gives what is left to push.
+CREATE TABLE IF NOT EXISTS board_devices (
+  board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  device_id TEXT NOT NULL,              -- random id kept in the browser
+  conn_id TEXT NOT NULL,                -- the socket that wrote this row last
+  version BYTEA,                        -- NULL until the first confirmation
+  online BOOLEAN NOT NULL DEFAULT TRUE,
+  last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (board_id, user_id, device_id)
+);
+
 CREATE TABLE IF NOT EXISTS comments (
   id TEXT PRIMARY KEY,
   board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,

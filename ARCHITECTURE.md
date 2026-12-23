@@ -25,7 +25,7 @@
 | Service | Code | Responsibility |
 |---|---|---|
 | web | `apps/web` | React chrome + an imperative Canvas 2D renderer (`board/controller.js`, `board/render.js`). Holds a Yjs replica of the board, synced over `y-websocket`, cached in IndexedDB. |
-| api | `apps/api` | Express. Email/password auth (bcrypt + JWT), workspaces, boards, roles, share links, comments/mentions/notifications, version history, AI job queueing, the public object REST contract and the eval hooks. Serves the built web app and proxies `/sync` WebSockets so everything is one origin. |
+| api | `apps/api` | Express. Sign-in (Better Auth, then a Mirro JWT), workspaces, boards, roles, share links, comments/mentions/notifications, version history, AI job queueing, the public object REST contract and the eval hooks. Serves the built web app and proxies `/sync` WebSockets so everything is one origin. |
 | sync | `apps/sync` | Holds live `Y.Doc`s in memory, speaks the y-websocket protocol, enforces read-only roles on the socket, persists updates, compacts snapshots, fans out over Redis, and exposes an internal HTTP API so REST and AI edits go through the same CRDT. |
 | worker | `apps/worker` | Claims `ai_jobs` with `FOR UPDATE SKIP LOCKED`, calls Claude (structured JSON output) or a deterministic fallback, lays the result out and applies it through sync. |
 | shared | `packages/shared` | The document model, tracked/undoable server actions, role logic and layout code, used by all of the above (and unit-tested on its own). |
@@ -70,6 +70,18 @@ This keeps loads to one snapshot plus a short tail, which is why a 2,000-object 
 
 **Version history** stores full encoded states in `board_versions` (autosaves, named saves, and a "Before restore" copy taken before every restore). **Restore** does not rewind the CRDT, which would break every connected replica. Instead `diffToTarget` computes the forward change (create, update, delete) that turns the live board into the old one, and applies it as one tracked action. Everyone receives it as a normal edit, and it can be undone like an AI result.
 
+## Which devices have a board, and what is left to push
+
+`GET /api/boards/:id/devices` (owner only, `apps/sync/src/devices.js`) lists every browser that has opened the board and says, for each, whether it is online, whether it is up to date, and how many bytes it still needs.
+
+1. **A version is a Yjs snapshot**: the state vector (how many edits we hold from each writer) plus the set of deletions. The state vector alone is not enough, because deleting an object does not move it.
+2. **Devices confirm with a ping.** After sending an edit, sync sends a WebSocket ping, at most once a second per board. Browsers answer pings by themselves and a socket keeps its messages in order, so the pong proves that everything before it arrived. The confirmed version is saved in `board_devices`.
+3. **The answer is a comparison.** If the device's version equals the live board, nothing needs pushing. If not, `Y.encodeStateAsUpdate(doc, deviceStateVector)` is exactly what Yjs would send, and its size is reported.
+
+Both sync instances write to the same table, so the counts cover devices on either one and remember devices that are offline. A device is a random id kept in the browser's `localStorage`; a client that sends none is counted only while connected. People who lost access and devices unseen for 30 days are left out.
+
+This is reporting only. What is really sent is still decided by the Yjs handshake on connect, so a stale row can never lose an edit. When unsure it says "needs push": someone who closes the tab within a second of an edit may be listed as behind until they return. It covers one direction, server to device: edits made on an offline device are unknown to the server until that device reconnects and sends them.
+
 ## How the AI edit stays undoable for everyone
 
 1. `POST /api/boards/:id/ai/{cluster|diagram|summary|critique}` inserts an `ai_jobs` row and `NOTIFY`s the worker. The client polls the job for status and progress.
@@ -94,7 +106,7 @@ Per-user undo in general is `Y.UndoManager` with `trackedOrigins = {LOCAL}`: it 
 Roles: `owner > editor > commenter > viewer`. A user's role on a board is the stronger of their board membership and their workspace membership (`resolveRole`).
 
 - **HTTP**: every board route declares the minimum role (`requireBoardRole`). Non-members get 404 rather than 403, so board ids can't be probed.
-- **WebSocket**: the sync server checks the JWT and role on upgrade. For viewers and commenters it drops every sync message except step 1 (a read request), so a modified client still can't write (tested by sending raw Yjs updates from a viewer browser). Changing someone's role closes their sockets (`/internal/.../kick`), and they reconnect with the new rights.
+- **WebSocket**: the sync server checks the JWT and role on upgrade. For viewers and commenters it drops every sync message except step 1 (a read request), so a modified client still can't write (tested by sending raw Yjs updates from a viewer browser). Changing someone's board or workspace role, or removing them, closes their sockets on every sync instance (`/internal/kick`); they reconnect with the new rights, or are refused.
 - **Share links** carry a role (editor, commenter, viewer), can be revoked, and never downgrade an existing member.
 
 ## Scaling realtime across instances (bonus)
@@ -114,7 +126,7 @@ The web client can also be hosted apart from the api, on Vercel (`vercel.mjs`). 
 
 ## Security notes
 
-- Passwords hashed with bcrypt; JWT secret and internal service token come from env.
+- Passwords hashed with scrypt by Better Auth; JWT secret and internal service token come from env.
 - The sync internal API requires `x-internal-token` and should only be reachable on the private network.
 - Object fields are whitelisted and type-checked (`sanitizeFields`). Board text sent to the model is wrapped as data, and structured outputs constrain the response shape.
 - Eval hooks are off unless `EVAL_HOOKS=1`.
