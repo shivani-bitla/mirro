@@ -80,18 +80,23 @@ export async function sync(method, path, body, { raw = false } = {}) {
   throw new HttpError(503, 'sync_unavailable', lastErr?.message);
 }
 
-/**
- * Close all of a user's sockets after their access changed. They reconnect at once with
- * their new rights, or are refused. Unlike sync(), this calls every instance: the
- * browser may be connected to any of them.
- */
-export function disconnectUser(userId) {
-  return Promise.allSettled(SYNC_URLS.map((base) => fetch(`${base}/internal/kick`, {
+/** Unlike sync(), this calls every instance: a user's browser may be connected to any of them. */
+function syncAll(path, body) {
+  return Promise.allSettled(SYNC_URLS.map((base) => fetch(base + path, {
     method: 'POST',
     headers: { 'x-internal-token': INTERNAL_TOKEN, 'content-type': 'application/json' },
-    body: JSON.stringify({ userId }),
+    body: JSON.stringify(body),
   })));
 }
+
+/**
+ * Close all of a user's sockets after their access changed. They reconnect at once with
+ * their new rights, or are refused.
+ */
+export const disconnectUser = (userId) => syncAll('/internal/kick', { userId });
+
+/** Tell these users' open browsers that their notifications changed. */
+export const ringBells = (userIds) => syncAll('/internal/notify', { userIds });
 
 export function makeHandle(name, email) {
   const base = (name || email.split('@')[0]).toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 20) || 'user';

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useReducer, useRef, useState, useCallback } from 'react';
 import {
   BringToFront, ChevronDown, Circle, Download, Frame, Hand, History, LayoutTemplate, Maximize, MessageSquare, Mic, Minus,
   MousePointer2, MoveUpRight, Plus, Redo2, SendToBack, Share2, Square, StickyNote, Trash2, Type, Undo2, WandSparkles, X,
@@ -44,6 +44,7 @@ export default function Board({ boardId, user, onLogout }) {
   const [share, setShare] = useState(false);
   const [, setTick] = useState(0);
   const [hud, setHud] = useState(null);
+  const [bell, ringBell] = useReducer((n) => n + 1, 0);
 
   useEffect(() => {
     api(`/boards/${boardId}`).then(setMeta).catch((e) => setError(e.message));
@@ -193,7 +194,7 @@ export default function Board({ boardId, user, onLogout }) {
           )}
         </Menu>
         {meta.role === 'owner' && <button className="primary" onClick={() => setShare(true)}><Share2 size={16} />Share</button>}
-        <Notifications />
+        <Notifications onChange={ringBell} />
         <AccountMenu user={user} onLogout={onLogout} />
       </header>
 
@@ -265,7 +266,7 @@ export default function Board({ boardId, user, onLogout }) {
             <div className="spacer" />
             <button className="icon-btn" aria-label="Close panel" title="Close panel" onClick={() => setPanel(null)}><X size={18} /></button>
           </div>
-          {store && <CommentsPanel hidden={panel !== 'comments'} boardId={boardId} role={meta.role} me={user} selection={ui.selection} store={store} onFocus={onFocusObject} onCounts={onCounts} />}
+          {store && <CommentsPanel hidden={panel !== 'comments'} boardId={boardId} role={meta.role} me={user} selection={ui.selection} store={store} onFocus={onFocusObject} onCounts={onCounts} bell={bell} />}
           {store && panel === 'ai' && <AIPanel boardId={boardId} role={meta.role} store={store} ctlRef={ctlRef} selection={ui.selection} />}
           {store && panel === 'history' && <HistoryPanel boardId={boardId} role={meta.role} />}
         </aside>

@@ -214,6 +214,41 @@ d('Mirro stack', () => {
     expect(n2.notifications.some((x) => x.kind === 'reply')).toBe(true);
   });
 
+  it('rings the bell of the notified person only, on whichever sync instance they are connected to', async () => {
+    const B = `/api/boards/${s.board_id}`;
+    const open = (port, token) => new Promise((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/sync/me/notifications?token=${token}`);
+      ws.rings = 0;
+      ws.on('message', () => ws.rings++);
+      ws.on('open', () => resolve(ws)).on('error', reject);
+    });
+    await expect(open(syncA.port, 'forged')).rejects.toThrow('401');
+    const [onA, onB, someoneElse] = await Promise.all([open(syncA.port, s.editor_token), open(syncB.port, s.editor_token), open(syncA.port, s.viewer_token)]);
+    try {
+      const editor = (await http('GET', `${B}/members`, s.owner_token)).body.members.find((m) => m.role === 'editor');
+      await http('POST', `${B}/comments`, s.commenter_token, { body: 'nobody is mentioned here' });
+      const c = await http('POST', `${B}/comments`, s.commenter_token, { body: `@${editor.handle} ring ring` });
+      await until(() => onA.rings === 1 && onB.rings === 1, 1000);
+      // the notification is already there to fetch when the bell rings
+      const { notifications } = (await http('GET', '/api/notifications', s.editor_token)).body;
+      expect(notifications[0].comment_id).toBe(c.body.comment.id);
+      // reading it on one device clears the badge on the others
+      await http('POST', '/api/notifications/read', s.editor_token, {});
+      await until(() => onA.rings === 2 && onB.rings === 2, 1000);
+      expect(someoneElse.rings).toBe(0);
+    } finally {
+      [onA, onB, someoneElse].forEach((ws) => ws.close());
+    }
+  });
+
+  it('survives a malformed frame', async () => {
+    const ws = new WebSocket(`ws://127.0.0.1:${syncA.port}/sync/${s.board_id}?token=${s.viewer_token}`);
+    await new Promise((resolve) => ws.on('open', resolve));
+    ws._socket.write(Buffer.from([0xff, 0xff, 0xff, 0xff]));
+    await new Promise((resolve) => ws.on('close', resolve).on('error', () => {}));
+    expect((await fetch(`http://127.0.0.1:${syncA.port}/health`)).status).toBe(200);
+  });
+
   it('AI jobs run async with progress and land as one undoable edit', async () => {
     const B = `/api/boards/${s.board_id}`;
     const before = (await http('GET', `${B}/objects`, s.owner_token)).body.objects.length;
