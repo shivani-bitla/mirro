@@ -261,15 +261,14 @@ d('Mirro stack', () => {
       expect((await http('PATCH', `${L}/${link.token}`, t.owner_token, { expires_in_days: bad })).status).toBe(400);
     }
 
-    const [early, late] = [await guest(1), await guest(2)];
-    expect(await join(link.token, early)).toBe(200);
+    const late = await guest(2);
     const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
     try {
       await pool.query("UPDATE share_links SET expires_at = now() - interval '1 second' WHERE token = $1", [link.token]);
       const refused = await http('POST', `/api/share/${link.token}/join`, late);
       expect([refused.status, refused.body.error]).toEqual([410, 'link_expired']);
       expect((await http('GET', `/api/boards/${t.board_id}`, late)).status).toBe(404);
-      expect(await join(link.token, early)).toBe(200); // already a member: the link still opens the board
+      expect(await join(link.token, t.editor_token)).toBe(200); // has access anyway: the link still opens the board
       expect((await http('GET', L, t.owner_token)).body.links.map((l) => l.token)).toContain(link.token);
 
       // only the owner can bring it back, and a revoked link stays revoked
@@ -283,6 +282,61 @@ d('Mirro stack', () => {
       // links made before links expired have no date and keep working
       await pool.query('UPDATE share_links SET expires_at = NULL WHERE token = $1', [link.token]);
       expect(await join(link.token, await guest(3))).toBe(200);
+    } finally { await pool.end(); }
+  });
+
+  it('people who joined through a link lose access when it ends, on open boards too', async () => {
+    const t = (await http('POST', '/api/eval/session')).body;
+    const B = `/api/boards/${t.board_id}`;
+    const L = `${B}/share-links`;
+    const person = async (name) => {
+      const { token } = (await http('POST', '/api/auth/register', null, { email: `${name}${Date.now()}@t.io`, password: 'secret12', name })).body;
+      return { token, id: (await http('GET', '/api/auth/me', token)).body.user.id };
+    };
+    const [ana, ben, cat, dan] = await Promise.all(['ana', 'ben', 'cat', 'dan'].map(person));
+    const makeLink = async (role) => (await http('POST', L, t.owner_token, { role })).body.token;
+    const join = (link, who) => http('POST', `/api/share/${link}/join`, who.token);
+    const role = async (who) => (await http('GET', B, who.token)).body.role;
+    const conn = (inst, who) => [...(inst.rooms.rooms.get(t.board_id)?.conns.values() || [])].find((c) => c.user.id === who.id);
+    const setRole = (who, r) => http('POST', `${B}/members`, t.owner_token, { user_id: who.id, role: r });
+    const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+    const expire = (link) => pool.query("UPDATE share_links SET expires_at = now() - interval '1 second' WHERE token = $1", [link]);
+    try {
+      const [edit, comment] = [await makeLink('editor'), await makeLink('commenter')];
+      await setRole(ben, 'viewer');
+      for (const who of [ana, ben, cat, dan]) await join(edit, who);
+      await join(comment, cat);
+      await join(edit, { token: t.owner_token }); // the owner trying their own link has not joined through it
+      expect((await http('GET', L, t.owner_token)).body.links.find((l) => l.token === edit).joined).toBe(4);
+      const listed = (await http('GET', `${B}/members`, t.owner_token)).body.members;
+      expect(listed.find((m) => m.id === ana.id)).toMatchObject({ role: 'editor', via_link: true });
+      expect(listed.filter((m) => m.via_link)).toHaveLength(4);
+      // a role from the owner replaces the link's, lower or not, and outlives it
+      await setRole(dan, 'commenter');
+      expect(await role(dan)).toBe('commenter');
+
+      const open = [await connect(syncA.port, t.board_id, ana.token), await connect(syncB.port, t.board_id, ben.token), await connect(syncB.port, t.board_id, dan.token)];
+      const dans = conn(syncB, dan);
+      expect([conn(syncA, ana).readOnly, conn(syncB, ben).readOnly]).toEqual([false, false]);
+      await expire(edit); // nobody calls the api: both sync instances notice by themselves
+      expect((await http('POST', `${B}/objects`, ana.token, { type: 'sticky' })).status).toBe(404);
+      await until(() => !conn(syncA, ana) && conn(syncB, ben)?.readOnly === true);
+      expect(conn(syncB, dan)).toBe(dans); // not even reconnected
+      expect([await role(ana), await role(ben), await role(cat), await role(dan)]).toEqual([undefined, 'viewer', 'commenter', 'commenter']);
+      expect((await http('GET', '/api/boards', ana.token)).body.boards).toEqual([]);
+
+      // extending the link brings them back; revoking it is final and immediate
+      await http('PATCH', `${L}/${edit}`, t.owner_token, { expires_in_days: 7 });
+      expect([await role(ana), await role(ben), await role(cat)]).toEqual(['editor', 'editor', 'editor']);
+      await until(() => conn(syncA, ana));
+      await http('DELETE', `${L}/${edit}`, t.owner_token);
+      expect([await role(ana), await role(ben), await role(cat)]).toEqual([undefined, 'viewer', 'commenter']);
+      await until(() => !conn(syncA, ana), 1500);
+      open.forEach(({ p }) => p.destroy());
+
+      // removing someone who joined by link removes them, though the link goes on
+      await http('DELETE', `${B}/members/${cat.id}`, t.owner_token);
+      expect(await role(cat)).toBe(undefined);
     } finally { await pool.end(); }
   });
 

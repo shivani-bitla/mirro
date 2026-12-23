@@ -43,7 +43,7 @@ export function RoleSelect({ value, onChange, roles = ROLES, ...rest }) {
   );
 }
 
-const shortDate = (d) => d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+export const shortDate = (d) => d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 
 export function timeAgo(iso) {
   const d = new Date(iso);

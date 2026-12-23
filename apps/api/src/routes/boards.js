@@ -16,6 +16,12 @@ async function workspaceRole(pool, wid, uid) {
   return rows[0]?.role || null;
 }
 
+/** Drop what someone got by joining this board through its links. */
+function forgetLinks(pool, boardId, userId) {
+  return pool.query(
+    'DELETE FROM share_link_members l USING share_links s WHERE s.token = l.token AND s.board_id = $1 AND l.user_id = $2', [boardId, userId]);
+}
+
 // Every share link expires. The owner picks how long it lasts and can change it later.
 function linkDays(days = 7) {
   if (!Number.isInteger(days) || days < 1 || days > 365) {
@@ -74,7 +80,7 @@ export default function boardRoutes(pool) {
   // boards shared directly with me (outside my workspaces)
   r.get('/boards', wrap(async (req, res) => {
     const { rows } = await pool.query(
-      `SELECT b.id, b.title, b.workspace_id, bm.role, b.updated_at FROM boards b JOIN board_members bm ON bm.board_id = b.id
+      `SELECT b.id, b.title, b.workspace_id, bm.role, b.updated_at FROM boards b JOIN board_access bm ON bm.board_id = b.id
        WHERE bm.user_id = $1 AND b.deleted_at IS NULL ORDER BY b.updated_at DESC LIMIT 200`, [req.user.id]);
     res.json({ boards: rows });
   }));
@@ -107,10 +113,10 @@ export default function boardRoutes(pool) {
   // ---- board members ----
   r.get('/boards/:boardId/members', requireBoardRole(pool, 'viewer'), wrap(async (req, res) => {
     const { rows } = await pool.query(
-      `SELECT u.id, u.name, u.handle, u.email, m.role, m.source FROM (
-         SELECT user_id, role, 'board' AS source FROM board_members WHERE board_id = $1
+      `SELECT u.id, u.name, u.handle, u.email, m.role, m.source, m.via_link, m.expires_at FROM (
+         SELECT user_id, role, 'board' AS source, via_link, expires_at FROM board_access WHERE board_id = $1
          UNION ALL
-         SELECT wm.user_id, wm.role, 'workspace' FROM workspace_members wm JOIN boards b ON b.workspace_id = wm.workspace_id WHERE b.id = $1
+         SELECT wm.user_id, wm.role, 'workspace', FALSE, NULL FROM workspace_members wm JOIN boards b ON b.workspace_id = wm.workspace_id WHERE b.id = $1
        ) m JOIN users u ON u.id = m.user_id ORDER BY u.name`, [req.params.boardId]);
     // collapse to strongest role per user
     const byUser = new Map();
@@ -130,6 +136,8 @@ export default function boardRoutes(pool) {
     await pool.query(
       `INSERT INTO board_members (board_id, user_id, role) VALUES ($1,$2,$3)
        ON CONFLICT (board_id, user_id) DO UPDATE SET role = EXCLUDED.role`, [req.params.boardId, rows[0].id, role]);
+    // a role the owner gives replaces the one from a link, so it can be lower and outlives the link
+    await forgetLinks(pool, req.params.boardId, rows[0].id);
     // make open sockets reconnect with their new rights
     disconnectUser(rows[0].id);
     res.status(201).json({ ok: true });
@@ -138,6 +146,7 @@ export default function boardRoutes(pool) {
   r.delete('/boards/:boardId/members/:userId', requireBoardRole(pool, 'owner'), wrap(async (req, res) => {
     if (req.params.userId === req.user.id) throw new HttpError(400, 'cannot_remove_self');
     await pool.query('DELETE FROM board_members WHERE board_id = $1 AND user_id = $2', [req.params.boardId, req.params.userId]);
+    await forgetLinks(pool, req.params.boardId, req.params.userId);
     disconnectUser(req.params.userId);
     res.json({ ok: true });
   }));
@@ -150,7 +159,8 @@ export default function boardRoutes(pool) {
   // ---- share links ----
   r.get('/boards/:boardId/share-links', requireBoardRole(pool, 'owner'), wrap(async (req, res) => {
     const { rows } = await pool.query(
-      'SELECT token, role, created_at, expires_at FROM share_links WHERE board_id = $1 AND revoked_at IS NULL ORDER BY created_at DESC', [req.params.boardId]);
+      `SELECT s.token, s.role, s.created_at, s.expires_at, (SELECT count(*)::int FROM share_link_members l WHERE l.token = s.token) AS joined
+       FROM share_links s WHERE s.board_id = $1 AND s.revoked_at IS NULL ORDER BY s.created_at DESC`, [req.params.boardId]);
     res.json({ links: rows });
   }));
 
@@ -166,7 +176,7 @@ export default function boardRoutes(pool) {
     res.status(201).json({ token, role, expires_at: rows[0].expires_at, path: `/#/s/${token}` });
   }));
 
-  // restarts the clock from now, so it also brings an expired link back
+  // restarts the clock from now, so it also brings back an expired link and the people who joined through it
   r.patch('/boards/:boardId/share-links/:token', requireBoardRole(pool, 'owner'), wrap(async (req, res) => {
     const days = linkDays(req.body?.expires_in_days);
     const { rows } = await pool.query(
@@ -178,7 +188,11 @@ export default function boardRoutes(pool) {
   }));
 
   r.delete('/boards/:boardId/share-links/:token', requireBoardRole(pool, 'owner'), wrap(async (req, res) => {
-    await pool.query('UPDATE share_links SET revoked_at = now() WHERE token = $1 AND board_id = $2', [req.params.token, req.params.boardId]);
+    const { rows } = await pool.query(
+      `WITH ended AS (UPDATE share_links SET revoked_at = now() WHERE token = $1 AND board_id = $2 AND revoked_at IS NULL RETURNING token)
+       SELECT l.user_id FROM share_link_members l JOIN ended USING (token)`, [req.params.token, req.params.boardId]);
+    // (when a link expires instead, the sync server notices by itself)
+    for (const m of rows) disconnectUser(m.user_id);
     res.json({ ok: true });
   }));
 
@@ -193,13 +207,15 @@ export default function boardRoutes(pool) {
       if (await resolveRole(pool, bid, req.user.id)) return res.json({ board_id: bid });
       throw new HttpError(410, 'link_expired', 'This share link has expired. Ask the board owner for a new one.');
     }
-    // never downgrade an existing membership through a link
-    await pool.query(
-      `INSERT INTO board_members (board_id, user_id, role) VALUES ($1,$2,$3)
-       ON CONFLICT (board_id, user_id) DO UPDATE SET role = CASE
-         WHEN array_position(ARRAY['viewer','commenter','editor','owner'], board_members.role)
-              >= array_position(ARRAY['viewer','commenter','editor','owner'], EXCLUDED.role)
-         THEN board_members.role ELSE EXCLUDED.role END`, [bid, req.user.id, role]);
+    // nothing to add for someone whose own role is already as strong
+    const { rows: own } = await pool.query(
+      `SELECT role FROM board_members WHERE board_id = $1 AND user_id = $2
+       UNION ALL
+       SELECT wm.role FROM workspace_members wm JOIN boards b ON b.workspace_id = wm.workspace_id WHERE b.id = $1 AND wm.user_id = $2`,
+      [bid, req.user.id]);
+    if (!own.some((m) => roleAtLeast(m.role, role))) {
+      await pool.query('INSERT INTO share_link_members (token, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [req.params.token, req.user.id]);
+    }
     res.json({ board_id: bid });
   }));
 
