@@ -173,6 +173,103 @@ d('Mirro stack', () => {
     }
   });
 
+  it('owners hand over instead of lowering their own role, on boards and workspaces', async () => {
+    const t = (await http('POST', '/api/eval/session')).body;
+    const B = `/api/boards/${t.board_id}`;
+    const W = `/api/workspaces/${(await http('GET', B, t.owner_token)).body.board.workspace_id}`;
+    const join = async (name) => {
+      const email = `${name}${Date.now()}@t.io`;
+      const { token } = (await http('POST', '/api/auth/register', null, { email, password: 'secret12', name })).body;
+      return { email, token, id: (await http('GET', '/api/auth/me', token)).body.user.id };
+    };
+    const [ana, ben, cat] = await Promise.all(['ana', 'ben', 'cat'].map(join));
+    const owner = (await http('GET', '/api/auth/me', t.owner_token)).body.user;
+    const boardRole = async (token) => (await http('GET', B, token)).body.role;
+    const wsRoles = async () => Object.fromEntries((await http('GET', `${W}/members`, t.owner_token)).body.members.map((m) => [m.id, m.role]));
+
+    // no lowering yourself, whichever way you name yourself
+    for (const [path, me] of [[B, { user_id: owner.id }], [B, { email: owner.email }], [W, { email: owner.email }]]) {
+      for (const role of ['editor', 'commenter', 'viewer']) {
+        const r = await http('POST', `${path}/members`, t.owner_token, { ...me, role });
+        expect([r.status, r.body.error], `${path} ${role}`).toEqual([400, 'owner_must_hand_over']);
+      }
+    }
+    expect((await http('DELETE', `${W}/members/${owner.id}`, t.owner_token)).body.error).toBe('owner_must_hand_over');
+    expect(await wsRoles()).toEqual({ [owner.id]: 'owner' });
+
+    // a handover needs an owner, and someone else who already has access
+    await http('POST', `${W}/members`, t.owner_token, { email: ana.email, role: 'editor' });
+    for (const path of [B, W]) {
+      const handOver = (token, user_id) => http('POST', `${path}/handover`, token, { user_id });
+      expect((await handOver(ana.token, ana.id)).status, path).toBe(403);
+      expect((await handOver(t.owner_token, owner.id)).status, path).toBe(400);
+      expect((await handOver(t.owner_token)).status, path).toBe(400);
+      expect((await handOver(t.owner_token, ben.id)).status, path).toBe(404);
+    }
+
+    // a board made by a workspace editor: they become an editor, on open boards too
+    const made = (await http('POST', '/api/boards', ana.token, { workspace_id: W.split('/').pop(), title: 'Ana board' })).body.id;
+    await http('POST', `/api/boards/${made}/members`, ana.token, { email: ben.email, role: 'viewer' });
+    const open = await connect(syncB.port, made, ben.token);
+    const conn = () => [...(syncB.rooms.rooms.get(made)?.conns.values() || [])].find((c) => c.user.id === ben.id);
+    expect(conn().readOnly).toBe(true);
+    expect((await http('POST', `/api/boards/${made}/handover`, ana.token, { user_id: ben.id })).body.role).toBe('editor');
+    await until(() => conn()?.readOnly === false);
+    open.p.destroy();
+    expect((await http('GET', `/api/boards/${made}`, ben.token)).body.role).toBe('owner');
+    expect((await http('GET', `/api/boards/${made}/share-links`, ana.token)).status).toBe(403);
+    expect((await http('POST', `/api/boards/${made}/members`, ana.token, { user_id: ana.id, role: 'owner' })).status).toBe(403);
+
+    // the workspace owner stays an owner of its boards, through the workspace
+    expect((await http('POST', `${B}/handover`, t.owner_token, { user_id: ana.id })).body.role).toBe('owner');
+    expect(await boardRole(ana.token)).toBe('owner');
+
+    // the workspace: exactly one owner before and after
+    await http('POST', `${W}/members`, t.owner_token, { email: cat.email, role: 'viewer' });
+    expect((await http('POST', `${W}/handover`, t.owner_token, { user_id: cat.id })).body.role).toBe('editor');
+    expect(await wsRoles()).toEqual({ [owner.id]: 'editor', [ana.id]: 'editor', [cat.id]: 'owner' });
+    expect(await boardRole(t.owner_token)).toBe('editor');
+    expect((await http('POST', `${W}/handover`, t.owner_token, { user_id: owner.id })).status).toBe(403);
+  });
+
+  it('removing someone from a workspace takes all its boards away, and nothing else', async () => {
+    const t = (await http('POST', '/api/eval/session')).body;
+    const B = `/api/boards/${t.board_id}`;
+    const wid = (await http('GET', B, t.owner_token)).body.board.workspace_id;
+    const W = `/api/workspaces/${wid}`;
+    const email = `gone${Date.now()}@t.io`;
+    const { token } = (await http('POST', '/api/auth/register', null, { email, password: 'secret12', name: 'Gone' })).body;
+    const { id } = (await http('GET', '/api/auth/me', token)).body.user;
+    await http('POST', `${W}/members`, t.owner_token, { email, role: 'editor' });
+    // roles that would outlive the workspace one: a board they made, and a direct invite
+    const made = (await http('POST', '/api/boards', token, { workspace_id: wid, title: 'Made here' })).body.id;
+    await http('POST', `${B}/members`, t.owner_token, { email, role: 'editor' });
+    const viaLink = (await http('POST', '/api/boards', t.owner_token, { workspace_id: wid, title: 'Joined by link' })).body.id;
+    await http('POST', `${W}/members`, t.owner_token, { email, role: 'viewer' });
+    const link = (await http('POST', `/api/boards/${viaLink}/share-links`, t.owner_token, { role: 'editor' })).body.token;
+    await http('POST', `/api/share/${link}/join`, token);
+    expect((await http('GET', `/api/boards/${viaLink}`, token)).body.role).toBe('editor');
+    // and a board in someone else's workspace, which must stay
+    const elsewhere = (await http('POST', '/api/eval/session')).body;
+    await http('POST', `/api/boards/${elsewhere.board_id}/members`, elsewhere.owner_token, { email, role: 'viewer' });
+
+    const open = await connect(syncA.port, t.board_id, token);
+    const sockets = () => [...(syncA.rooms.rooms.get(t.board_id)?.conns.values() || [])].filter((c) => c.user.id === id);
+    expect(sockets()).toHaveLength(1);
+    expect((await http('DELETE', `${W}/members/${id}`, token)).status).toBe(403);
+    expect((await http('DELETE', `${W}/members/${id}`, t.editor_token)).status).toBe(403);
+    expect((await http('DELETE', `${W}/members/${id}`, t.owner_token)).status).toBe(200);
+    await until(() => sockets().length === 0);
+    await new Promise((r) => setTimeout(r, 1000)); // it tries to reconnect, and is refused
+    expect(sockets()).toHaveLength(0);
+    open.p.destroy();
+
+    for (const path of [B, `/api/boards/${made}`, `/api/boards/${viaLink}`, `${W}/boards`]) expect((await http('GET', path, token)).status, path).toBe(404);
+    expect((await http('GET', `/api/boards/${made}`, t.owner_token)).body.role).toBe('owner');
+    expect((await http('GET', `/api/boards/${elsewhere.board_id}`, token)).body.role).toBe('viewer');
+    expect((await http('DELETE', `${W}/members/${id}`, t.owner_token)).status).toBe(404);
+  });
+
   it('persists: snapshot + update log reloads to the same state after compaction and restart of the room', async () => {
     const live = (await http('GET', `/api/boards/${s.board_id}/objects`, s.owner_token)).body.objects;
     providers.splice(0).forEach((p) => p.destroy());
