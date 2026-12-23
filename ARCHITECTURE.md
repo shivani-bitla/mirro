@@ -59,7 +59,7 @@ Two tables per board, in `db/schema.sql`:
 - `board_updates(id bigserial, board_id, data bytea)`: append-only log of binary Yjs updates. The sync server batches what arrives within 40 ms into one merged row (`Persistence.append/flush`).
 - `board_snapshots(board_id, data bytea)`: one compacted document state.
 
-**Load** = the snapshot plus every log row, merged with `Y.mergeUpdates`. Updates are idempotent and commutative, so order and overlap don't matter.
+**Load** = the snapshot plus every log row, merged with `Y.mergeUpdates`. Updates are idempotent and commutative, so order and overlap don't matter. Both tables are read in one SQL statement, so a compaction that commits meanwhile can't hide edits from it.
 
 **Compaction** (`Persistence.compact`) runs once a board has gained more than `COMPACT_EVERY` (default 300) log rows since the last one, and whenever an idle room is unloaded. Inside one transaction it:
 1. takes `pg_try_advisory_xact_lock(hashtext(board_id))`, so two sync instances never compact the same board at once;

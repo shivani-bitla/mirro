@@ -14,16 +14,17 @@ export class Persistence {
     this.flushing = null;
   }
 
-  /** Returns the merged state (snapshot + all log rows) and how many rows are in the log. */
+  /**
+   * Returns the merged state (snapshot + all log rows) and how many rows are in the log.
+   * Both are read in one statement: with two, a compaction that commits in between would
+   * give the old snapshot and an empty log, and the board would open without its latest edits.
+   */
   async load(boardId) {
-    const [snap, ups] = await Promise.all([
-      this.pool.query('SELECT data FROM board_snapshots WHERE board_id = $1', [boardId]),
-      this.pool.query('SELECT data FROM board_updates WHERE board_id = $1 ORDER BY id', [boardId]),
-    ]);
-    const parts = [];
-    if (snap.rows[0]) parts.push(new Uint8Array(snap.rows[0].data));
-    for (const r of ups.rows) parts.push(new Uint8Array(r.data));
-    return { update: parts.length ? Y.mergeUpdates(parts) : null, logRows: ups.rows.length };
+    const { rows } = await this.pool.query(
+      `SELECT 0 AS id, data FROM board_snapshots WHERE board_id = $1
+       UNION ALL SELECT id, data FROM board_updates WHERE board_id = $1 ORDER BY id`, [boardId]);
+    const parts = rows.map((r) => new Uint8Array(r.data));
+    return { update: parts.length ? Y.mergeUpdates(parts) : null, logRows: rows.filter((r) => Number(r.id) > 0).length };
   }
 
   /**

@@ -13,7 +13,7 @@ import { createObject, listObjects } from '@mirro/shared';
 const enabled = Boolean(process.env.DATABASE_URL && process.env.REDIS_URL);
 const d = enabled ? describe : describe.skip;
 
-let syncA, syncB, api, worker, base, s;
+let syncA, syncB, api, worker, base, s, Persistence;
 const providers = [];
 
 async function http(method, path, token, body) {
@@ -48,6 +48,7 @@ d('Mirro stack', () => {
     process.env.COMPACT_EVERY = '20';
     const quiet = { info: () => {}, warn: () => {}, error: console.error };
     const { startSync } = await import('../../apps/sync/src/index.js');
+    ({ Persistence } = await import('../../apps/sync/src/persistence.js'));
     syncA = await startSync({ port: 0, log: quiet });
     syncB = await startSync({ port: 0, log: quiet });
     process.env.SYNC_INTERNAL_URLS = `http://127.0.0.1:${syncA.port},http://127.0.0.1:${syncB.port}`;
@@ -305,11 +306,39 @@ d('Mirro stack', () => {
     await http('POST', `/api/boards/${s.board_id}/versions`, s.owner_token, { label: 'checkpoint' });
     // force both instances to unload the room, then load fresh from Postgres
     await until(() => !syncA.rooms.rooms.has(s.board_id) && !syncB.rooms.rooms.has(s.board_id), 10000);
-    const { rows } = await api.pool.query('SELECT count(*)::int AS n FROM board_updates WHERE board_id = $1', [s.board_id]);
-    expect(rows[0].n).toBe(0); // everything folded into the snapshot
+    // unloading ends with a compaction, which folds everything into the snapshot
+    const logRows = async () => (await api.pool.query('SELECT count(*)::int AS n FROM board_updates WHERE board_id = $1', [s.board_id])).rows[0].n;
+    await until(async () => (await logRows()) === 0);
     const reloaded = (await http('GET', `/api/boards/${s.board_id}/objects`, s.owner_token)).body.objects;
     const key = (a) => JSON.stringify(a.sort((x, y) => x.id.localeCompare(y.id)));
     expect(key(reloaded)).toBe(key(live));
+  });
+
+  it('loads every edit of a board that is being compacted at that moment', async () => {
+    const t = (await http('POST', '/api/eval/session')).body;
+    for (const text of ['one', 'two', 'three']) await http('POST', `/api/boards/${t.board_id}/objects`, t.owner_token, { type: 'sticky', text });
+    await Promise.all([syncA, syncB].map((x) => x.rooms.persistence.flush()));
+    // the worst timing: a compaction commits right after each query that load() makes
+    let turn = Promise.resolve();
+    const pool = {
+      query: (...args) => {
+        turn = turn.then(async () => {
+          const result = await api.pool.query(...args);
+          await new Persistence(api.pool).compact(t.board_id);
+          return result;
+        });
+        return turn;
+      },
+    };
+    const { update, logRows } = await new Persistence(pool).load(t.board_id);
+    const doc = new Y.Doc();
+    if (update) Y.applyUpdate(doc, update);
+    expect(listObjects(doc).map((o) => o.text).sort()).toEqual(['one', 'three', 'two']);
+    expect(logRows).toBeGreaterThan(0);
+    const again = await new Persistence(api.pool).load(t.board_id); // from the snapshot alone
+    expect(again.logRows).toBe(0);
+    Y.applyUpdate(doc, again.update);
+    expect(listObjects(doc)).toHaveLength(3);
   });
 
   it('compacts once per COMPACT_EVERY log rows, however busy the board is', async () => {
