@@ -23,7 +23,7 @@ export default function Login({ onAuthed, note, error }) {
       if (isLogin) await ba('/sign-in/email', { email: form.email, password: form.password });
       else await ba('/sign-up/email', { email: form.email, password: form.password, name: form.name || form.email.split('@')[0] });
       const { token, user } = await api('/auth/token');
-      auth.token = token;
+      auth.signIn(token);
       onAuthed(user);
     } catch (e2) {
       setErr(e2.message);

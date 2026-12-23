@@ -137,7 +137,7 @@ test('AI result syncs to everyone and Ctrl+Z undoes it for everyone', async ({ b
   const a = await openBoard(browser, s, 'editor');
   const b = await openBoard(browser, s, 'owner');
   const r = await a.page.evaluate(async ({ bid }) => {
-    const res = await fetch(`/api/boards/${bid}/ai/diagram`, { method: 'POST', headers: { authorization: `Bearer ${localStorage.getItem('mirro.token')}`, 'content-type': 'application/json' }, body: JSON.stringify({ prompt: 'architecture of a URL shortener', x: 0, y: 0 }) });
+    const res = await fetch(`/api/boards/${bid}/ai/diagram`, { method: 'POST', headers: { authorization: `Bearer ${sessionStorage.getItem('mirro.token')}`, 'content-type': 'application/json' }, body: JSON.stringify({ prompt: 'architecture of a URL shortener', x: 0, y: 0 }) });
     return res.json();
   }, { bid: s.board_id });
   let job;

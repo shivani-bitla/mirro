@@ -58,7 +58,7 @@ Enabled with `EVAL_HOOKS=1` on the api service.
 
 Send `Authorization: Bearer <token>`. All writes go into the same live CRDT document browsers are connected to, so open boards update instantly.
 
-To open a board in a browser as one of those users: `https://<host>/#/b/<board_id>?token=<token>` (the path form `https://<host>/b/<board_id>?token=<token>` also works). Connectors accept `from` and `to` object ids.
+To open a board in a browser as one of those users: `https://<host>/#/b/<board_id>?token=<token>` (the path form `https://<host>/b/<board_id>?token=<token>` also works). Each token counts only in its own tab, so several roles can be open side by side and nobody's own sign-in is replaced. Connectors accept `from` and `to` object ids.
 
 ## Other API endpoints
 
@@ -80,6 +80,7 @@ node tests/load/eval-load.js 1000 50   # 1,000 concurrent REST writes from sever
 
 | Suite | What it proves |
 |---|---|
+| `tests/e2e/signin.spec.mjs` | A `?token=` link signs in only its own tab and leaves your own sign-in alone, several roles side by side in one browser, and a refresh while the api is down doesn't sign you out. |
 | `tests/e2e/update.spec.mjs` | A tab left open across a deploy, whose old code can no longer connect, loads the new version by itself and sends the edits made while it was stuck. |
 | `tests/unit/crdt.test.js` | Field-level merges, same-field convergence, character-level text merge, offline creates, delete vs. edit, AI apply/revert (including keeping later human edits), restore as an undoable forward diff. |
 | `tests/unit/devices.test.js` | What a device is missing: nothing, only the latest changes, or a deletion. |
