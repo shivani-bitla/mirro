@@ -61,6 +61,11 @@ export function authOptions(pool, { onUserCreated, env = process.env } = {}) {
     emailAndPassword: { enabled: true, minPasswordLength: 8, autoSignIn: true },
     socialProviders: socialProviders(env),
     hooks: signInLimitHooks(),
+    rateLimit: {
+      // Better Auth allows 3 sign-ups in 10 seconds per visitor address, but everyone in one
+      // room shares an address. Sign-in keeps that limit, which slows down password guessing.
+      customRules: { '/sign-up/email': { window: 10, max: 30 } },
+    },
     databaseHooks: {
       user: {
         create: { after: async (user) => onUserCreated?.(user) },
