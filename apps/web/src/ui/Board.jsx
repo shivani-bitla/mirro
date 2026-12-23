@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { api, auth } from '../api.js';
 import { BoardStore } from '../board/store.js';
+import { reloadWhenStale } from '../version.js';
 import { CanvasController, STICKY_COLORS } from '../board/controller.js';
 import { exportPNG, exportSVG, exportPDF } from '../board/export.js';
 import { TEMPLATES } from '../board/templates.js';
@@ -60,7 +61,8 @@ export default function Board({ boardId, user, onLogout }) {
     });
     const onAw = () => setPeers(s.peers());
     s.awareness.on('change', onAw);
-    return () => { off(); s.awareness.off('change', onAw); s.destroy(); setStore(null); };
+    const stopWatching = reloadWhenStale(() => s.synced && s.status === 'connected');
+    return () => { stopWatching(); off(); s.awareness.off('change', onAw); s.destroy(); setStore(null); };
   }, [meta?.role, boardId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
