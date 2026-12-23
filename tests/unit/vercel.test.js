@@ -23,6 +23,7 @@ describe('hosting the client on Vercel', () => {
     const page = new RegExp(`^${rewrites[1].source}$`);
     expect(page.test('/b/abc')).toBe(true);
     expect(page.test('/api/health')).toBe(false);
+    expect(page.test('/assets/index-old.js')).toBe(false); // else the page is cached as that script for a year
   });
 
   it('still builds before there is a backend', async () => {

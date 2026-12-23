@@ -48,6 +48,7 @@ Yjs gives every insert a unique id `(clientID, clock)` and orders concurrent ope
 - **Text**: `Y.Text` is a sequence CRDT. Two people typing in the same sticky merge character by character (`hello brave world!` from `hello brave world` + `hello world!`). The editor writes a minimal diff (`setYText`) instead of replacing the whole string, so concurrent typing elsewhere in the note is kept.
 - **Delete vs. edit**: deleting an object removes its key from `objects`; a concurrent edit to the deleted object's inner map has nothing left to show, so delete wins everywhere.
 - **Offline**: edits made offline are ordinary Yjs updates kept in IndexedDB. On reconnect y-websocket exchanges state vectors (sync step 1/2) and each side sends exactly what the other is missing. Nothing needs replaying or rebasing.
+- **Tabs open across a deploy**: a tab keeps running the code it was opened with. While a board isn't live, the client checks every 15 seconds whether a newer version is deployed (`apps/web/src/version.js`) and, if the api answers and nobody is typing or dragging, reloads into it once. Unsent edits are in IndexedDB, so the new code sends them.
 
 Covered by `tests/unit/crdt.test.js` and the browser tests in `tests/e2e/realtime.spec.mjs`.
 
