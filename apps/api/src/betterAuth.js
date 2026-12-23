@@ -9,6 +9,7 @@
 import { betterAuth } from 'better-auth';
 import { getMigrations } from 'better-auth/db/migration';
 import { signInLimitHooks } from './signInLimit.js';
+import { signUpQueue } from './signUpQueue.js';
 
 export const PROVIDERS = {
   google: { label: 'Google', id: 'GOOGLE_CLIENT_ID', secret: 'GOOGLE_CLIENT_SECRET' },
@@ -61,6 +62,14 @@ export function authOptions(pool, { onUserCreated, env = process.env } = {}) {
     emailAndPassword: { enabled: true, minPasswordLength: 8, autoSignIn: true },
     socialProviders: socialProviders(env),
     hooks: signInLimitHooks(),
+    rateLimit: {
+      // Better Auth refuses the fourth sign-up or sign-in in 10 seconds from one address, but
+      // everyone in one room shares an address. Sign-ups wait in line instead (signUpQueue.js).
+      // Sign-in keeps a limit because it slows down password guessing; signInLimit.js caps the
+      // guesses on any one account.
+      customRules: { '/sign-up/email': false, '/sign-in/email': { window: 10, max: 10 } },
+    },
+    plugins: [signUpQueue()],
     databaseHooks: {
       user: {
         create: { after: async (user) => onUserCreated?.(user) },

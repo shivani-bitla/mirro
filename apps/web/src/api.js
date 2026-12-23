@@ -62,16 +62,36 @@ export function syncUrl() {
 }
 
 /** Call a Better Auth endpoint (cookie session). */
-export async function ba(path, body, method = 'POST') {
+export async function ba(path, body, method = 'POST', headers = {}) {
   const res = await fetch(`/api/ba${path}`, {
     method,
     credentials: 'include',
-    headers: body !== undefined ? { 'content-type': 'application/json' } : {},
+    headers: { ...(body !== undefined && { 'content-type': 'application/json' }), ...headers },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.message || data.code || `HTTP ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(data.message || data.code || `HTTP ${res.status}`), { queue: data.queue });
   return data;
+}
+
+/**
+ * Create an account. When many people on one network join at once, the api puts the rest in
+ * line: this keeps asking with the ticket it was given, and reports the place in line.
+ * Resolves to null if `left()` says the person stopped waiting.
+ */
+export async function signUp(body, { onPlace, left }) {
+  let ticket;
+  for (;;) {
+    try {
+      return await ba('/sign-up/email', body, 'POST', ticket && { 'x-queue-ticket': ticket });
+    } catch (e) {
+      if (!e.queue) throw e;
+      ticket = e.queue.ticket;
+      if (!left()) onPlace(e.queue.place);
+      await new Promise((r) => setTimeout(r, e.queue.wait));
+      if (left()) return null;
+    }
+  }
 }
 
 /** Start an OAuth redirect (sign-in or linking) and come back to `back`. */
