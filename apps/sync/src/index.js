@@ -65,6 +65,7 @@ export async function startSync({ port = PORT, log = console } = {}) {
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: 20 * 1024 * 1024 });
   server.on('upgrade', async (req, socket, head) => {
+    socket.on('error', () => socket.destroy()); // it can drop while we check the role
     try {
       const url = new URL(req.url, 'http://x');
       const forBell = url.pathname === '/sync/me/notifications';

@@ -2,6 +2,7 @@
 // (to prove cross-instance fan-out), the API and the AI worker, all in-process.
 // Requires DATABASE_URL and REDIS_URL (skipped otherwise).
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import net from 'node:net';
 import * as Y from 'yjs';
 import WebSocket from 'ws';
 import pg from 'pg';
@@ -337,6 +338,25 @@ d('Mirro stack', () => {
     } finally {
       [onA, onB, someoneElse].forEach((ws) => ws.close());
     }
+  });
+
+  it('survives browsers that drop out while their socket is being opened', async () => {
+    process.env.PROXY_SYNC = '1'; // the api forwards /sync, as on a single-address host
+    const { startApi } = await import('../../apps/api/src/index.js');
+    const proxy = await startApi({ port: 0, log: { info() {}, warn() {}, error: console.error } });
+    process.env.PROXY_SYNC = '0';
+    const drop = (port, when) => new Promise((done) => {
+      const socket = net.connect(port, '127.0.0.1', () => {
+        socket.write(`GET /sync/nope?token=${s.owner_token} HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`);
+        if (when === 'refused') socket.once('data', () => socket.resetAndDestroy());
+        else setTimeout(() => socket.resetAndDestroy(), when);
+      });
+      socket.on('close', done);
+    });
+    // an unhandled error in either server fails the run
+    for (const port of [proxy.port, syncA.port]) for (let i = 0; i < 60; i++) await drop(port, [0, 1, 2, 3, 'refused'][i % 5]);
+    expect((await fetch(`http://127.0.0.1:${proxy.port}/api/health`)).status).toBe(200);
+    await proxy.close();
   });
 
   it('survives a malformed frame', async () => {
