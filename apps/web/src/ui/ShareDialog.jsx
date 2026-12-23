@@ -92,7 +92,7 @@ export default function ShareDialog({ boardId, me, onClose }) {
           <li key={m.id}>
             <Avatar id={m.id} name={m.name} size={34} />
             <span className="who"><b>{m.name}{m.id === me.id ? ' (you)' : ''}</b><span className="muted small">{m.email || `@${m.handle}`}{m.source === 'workspace' ? ' · from the workspace' : ''}</span>
-              {m.via_link && <span className="muted small">Joined by link{m.expires_at ? `, until ${shortDate(new Date(m.expires_at))}` : ''}</span>}
+              {m.via_link && <span className="muted small">By link{m.expires_at ? ` until ${shortDate(new Date(m.expires_at))}` : ''}</span>}
             </span>
             {m.source === 'board' && m.id !== me.id
               ? <RoleSelect className="quiet" value={m.role} onChange={(role) => setRole(m, role)} />

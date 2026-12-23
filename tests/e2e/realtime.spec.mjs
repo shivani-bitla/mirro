@@ -70,7 +70,7 @@ test('the owner picks when a share link expires, and revoking it closes the boar
   await expect(guest.locator('.status')).toHaveText('Live');
   await page.getByRole('button', { name: 'Close' }).last().click();
   await page.getByRole('button', { name: 'Share' }).click();
-  await expect(page.locator('.people li', { hasText: 'Guest' })).toContainText('Joined by link, until');
+  await expect(page.locator('.people li', { hasText: 'Guest' })).toContainText('By link until');
   await page.locator('.links').getByRole('button', { name: 'Revoke' }).click();
   await page.getByRole('dialog', { name: 'Revoke this link?' }).getByRole('button', { name: 'Revoke' }).click();
   await expect(guest.getByRole('heading', { name: "This board can't be opened" })).toBeVisible();
