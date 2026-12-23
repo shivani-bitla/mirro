@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { api, auth } from './api.js';
 import Login from './ui/Login.jsx';
 import Home from './ui/Home.jsx';
@@ -6,56 +6,55 @@ import Board from './ui/Board.jsx';
 import Account from './ui/Account.jsx';
 import { ba } from './api.js';
 
-function useHash() {
+/** Eval and deep links: #/b/<id>?token=<jwt> signs in with that token. Returns whether there was one. */
+function takeLinkToken() {
+  const m = location.hash.match(/[?&]token=([^&]+)/);
+  if (!m) return false;
+  auth.token = decodeURIComponent(m[1]);
+  history.replaceState(null, '', location.hash.replace(/[?&]token=[^&]+/, ''));
+  return true;
+}
+takeLinkToken(); // before the first sign-in check, which would otherwise restore an earlier account
+
+function useHash(onLinkToken) {
   const [hash, setHash] = useState(location.hash.slice(1) || '/');
   useEffect(() => {
-    const on = () => setHash(location.hash.slice(1) || '/');
+    const on = () => {
+      if (takeLinkToken()) onLinkToken();
+      setHash(location.hash.slice(1) || '/');
+    };
     window.addEventListener('hashchange', on);
     return () => window.removeEventListener('hashchange', on);
-  }, []);
+  }, [onLinkToken]);
   return hash;
 }
 
 export const go = (path) => { location.hash = path; };
 
 export default function App() {
-  const hash = useHash();
   const [user, setUser] = useState(null);
   const [checked, setChecked] = useState(false);
+  const latest = useRef(0);
 
   const refresh = useCallback(async () => {
-    if (!auth.token) {
-      // back from an OAuth provider (or a Better Auth cookie still valid): get a Mirro token
-      try {
-        const { token, user } = await api('/auth/token');
-        auth.token = token;
-        setUser(user);
-        if (/^#\/auth\/done/.test(location.hash)) location.hash = sessionStorage.getItem('mirro.returnTo') || '/';
-        sessionStorage.removeItem('mirro.returnTo');
-      } catch { setUser(null); }
-      setChecked(true);
-      return;
-    }
+    const mine = ++latest.current;
+    const hadToken = Boolean(auth.token);
+    let found = { token: null, user: null };
     try {
-      const { user } = await api('/auth/me');
-      setUser(user);
-    } catch {
-      auth.token = null;
-      setUser(null);
+      // without a token: back from an OAuth provider, or a Better Auth cookie is still valid
+      found = hadToken ? { token: auth.token, user: (await api('/auth/me')).user } : await api('/auth/token');
+    } catch { /* not signed in */ }
+    if (mine !== latest.current) return; // a token link was opened meanwhile, and it wins
+    auth.token = found.token;
+    setUser(found.user);
+    if (!hadToken && found.user) {
+      if (/^#\/auth\/done/.test(location.hash)) location.hash = sessionStorage.getItem('mirro.returnTo') || '/';
+      sessionStorage.removeItem('mirro.returnTo');
     }
     setChecked(true);
   }, []);
   useEffect(() => { refresh(); }, [refresh]);
-
-  // eval / deep-link helper: #/b/<id>?token=<jwt> signs in with a token
-  useEffect(() => {
-    const m = hash.match(/[?&]token=([^&]+)/);
-    if (m) {
-      auth.token = decodeURIComponent(m[1]);
-      location.hash = hash.replace(/[?&]token=[^&]+/, '');
-      refresh();
-    }
-  }, [hash, refresh]);
+  const hash = useHash(useCallback(() => { setChecked(false); refresh(); }, [refresh]));
 
   if (!checked) return <div className="center muted">Loading…</div>;
   const share = hash.match(/^\/s\/([A-Za-z0-9_-]+)/);

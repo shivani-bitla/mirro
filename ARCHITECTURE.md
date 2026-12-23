@@ -26,7 +26,7 @@
 |---|---|---|
 | web | `apps/web` | React chrome + an imperative Canvas 2D renderer (`board/controller.js`, `board/render.js`). Holds a Yjs replica of the board, synced over `y-websocket`, cached in IndexedDB. |
 | api | `apps/api` | Express. Sign-in (Better Auth, then a Mirro JWT), workspaces, boards, roles, share links, comments/mentions/notifications, version history, AI job queueing, the public object REST contract and the eval hooks. Serves the built web app and proxies `/sync` WebSockets so everything is one origin. |
-| sync | `apps/sync` | Holds live `Y.Doc`s in memory, speaks the y-websocket protocol, enforces read-only roles on the socket, persists updates, compacts snapshots, fans out over Redis, and exposes an internal HTTP API so REST and AI edits go through the same CRDT. |
+| sync | `apps/sync` | Holds live `Y.Doc`s in memory, speaks the y-websocket protocol, tells browsers when their notifications change, enforces read-only roles on the socket, persists updates, compacts snapshots, fans out over Redis, and exposes an internal HTTP API so REST and AI edits go through the same CRDT. |
 | worker | `apps/worker` | Claims `ai_jobs` with `FOR UPDATE SKIP LOCKED`, calls Kimi or Claude (structured JSON output) or a deterministic fallback, lays the result out and applies it through sync. |
 | shared | `packages/shared` | The document model, tracked/undoable server actions, role logic and layout code, used by all of the above (and unit-tested on its own). |
 
@@ -48,6 +48,7 @@ Yjs gives every insert a unique id `(clientID, clock)` and orders concurrent ope
 - **Text**: `Y.Text` is a sequence CRDT. Two people typing in the same sticky merge character by character (`hello brave world!` from `hello brave world` + `hello world!`). The editor writes a minimal diff (`setYText`) instead of replacing the whole string, so concurrent typing elsewhere in the note is kept.
 - **Delete vs. edit**: deleting an object removes its key from `objects`; a concurrent edit to the deleted object's inner map has nothing left to show, so delete wins everywhere.
 - **Offline**: edits made offline are ordinary Yjs updates kept in IndexedDB. On reconnect y-websocket exchanges state vectors (sync step 1/2) and each side sends exactly what the other is missing. Nothing needs replaying or rebasing.
+- **Tabs open across a deploy**: a tab keeps running the code it was opened with. While a board isn't live, the client checks every 15 seconds whether a newer version is deployed (`apps/web/src/version.js`) and, if the api answers and nobody is typing or dragging, reloads into it once. Unsent edits are in IndexedDB, so the new code sends them.
 
 Covered by `tests/unit/crdt.test.js` and the browser tests in `tests/e2e/realtime.spec.mjs`.
 
@@ -92,6 +93,17 @@ This is reporting only. What is really sent is still decided by the Yjs handshak
    - For the person who asked, **Ctrl+Z** undoes it in order with their own edits: the client keeps a timeline of AI actions it requested; when that action is newer than the top of the local `Y.UndoManager` stack, Ctrl+Z runs the revert as a local transaction and moves that stack item onto the redo stack, so **Ctrl+Shift+Z re-applies the AI result**.
 
 Per-user undo in general is `Y.UndoManager` with `trackedOrigins = {LOCAL}`: it only ever reverts edits made in this browser, never anybody else's.
+
+## How a notification arrives at once
+
+1. `addComment` in the api saves the comment and one `notifications` row for each person mentioned or replied to.
+2. It then calls `/internal/notify` with their user ids on **every** sync instance, because their browsers may be connected to any of them. The worker does the same when a critique finishes, and so does marking as read, which clears the badge on a person's other devices.
+3. While someone is signed in, their page keeps a second WebSocket open, `/sync/me/notifications`. Sync holds these by user id (`apps/sync/src/bells.js`) and sends the word `changed` to the right ones.
+4. The browser fetches `GET /api/notifications` and redraws the bell. An open comments panel reloads too, so the comment is there when the notification is clicked.
+
+The message carries no content, so Postgres stays the only source of the list and the unread count, and a repeated or late message does no harm. A lost message does little: the browser also fetches on every reconnect, and once a minute (every 10 seconds while it has no connection, `apps/web/src/bell.js`).
+
+This needed no faster store. Saving a notification through the api and reading it back takes about 20 ms in total. The wait of up to 10 seconds came from the browser only asking every 10 seconds. The bell now changes in about 30 ms on one machine, plus the network's travel time.
 
 ## Sign-in (Better Auth)
 

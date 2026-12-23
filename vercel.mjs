@@ -15,8 +15,9 @@ export const config = {
     // first-party and the test hooks work here too. Vercel does not document
     // WebSockets through this kind of rewrite, so the client opens /sync directly.
     ...(backend ? [{ source: '/api/:path*', destination: `${backend}/api/:path*` }] : []),
-    // path-style links such as /b/<id> and /s/<token>; files are served before this applies
-    { source: '/((?!api/).*)', destination: '/index.html' },
+    // path-style links such as /b/<id> and /s/<token>; files are served before this applies.
+    // A script from an older version must be a 404, not this page cached for a year.
+    { source: '/((?!api/|assets/).*)', destination: '/index.html' },
   ],
   headers: [
     { source: '/api/:path*', headers: [{ key: 'x-vercel-enable-rewrite-caching', value: '0' }] },

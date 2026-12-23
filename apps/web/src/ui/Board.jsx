@@ -1,10 +1,11 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useReducer, useRef, useState, useCallback } from 'react';
 import {
   BringToFront, ChevronDown, Circle, Download, Frame, Hand, History, LayoutTemplate, Maximize, MessageSquare, Mic, Minus,
   MousePointer2, MoveUpRight, Plus, Redo2, SendToBack, Share2, Square, StickyNote, Trash2, Type, Undo2, WandSparkles, X,
 } from 'lucide-react';
 import { api, auth } from '../api.js';
 import { BoardStore } from '../board/store.js';
+import { reloadWhenStale } from '../version.js';
 import { CanvasController, STICKY_COLORS } from '../board/controller.js';
 import { exportPNG, exportSVG, exportPDF } from '../board/export.js';
 import { TEMPLATES } from '../board/templates.js';
@@ -44,6 +45,7 @@ export default function Board({ boardId, user, onLogout }) {
   const [share, setShare] = useState(false);
   const [, setTick] = useState(0);
   const [hud, setHud] = useState(null);
+  const [bell, ringBell] = useReducer((n) => n + 1, 0);
 
   useEffect(() => {
     api(`/boards/${boardId}`).then(setMeta).catch((e) => setError(e.message));
@@ -60,7 +62,8 @@ export default function Board({ boardId, user, onLogout }) {
     });
     const onAw = () => setPeers(s.peers());
     s.awareness.on('change', onAw);
-    return () => { off(); s.awareness.off('change', onAw); s.destroy(); setStore(null); };
+    const stopWatching = reloadWhenStale(() => s.synced && s.status === 'connected');
+    return () => { stopWatching(); off(); s.awareness.off('change', onAw); s.destroy(); setStore(null); };
   }, [meta?.role, boardId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -193,7 +196,7 @@ export default function Board({ boardId, user, onLogout }) {
           )}
         </Menu>
         {meta.role === 'owner' && <button className="primary" onClick={() => setShare(true)}><Share2 size={16} />Share</button>}
-        <Notifications />
+        <Notifications onChange={ringBell} />
         <AccountMenu user={user} onLogout={onLogout} />
       </header>
 
@@ -265,7 +268,7 @@ export default function Board({ boardId, user, onLogout }) {
             <div className="spacer" />
             <button className="icon-btn" aria-label="Close panel" title="Close panel" onClick={() => setPanel(null)}><X size={18} /></button>
           </div>
-          {store && <CommentsPanel hidden={panel !== 'comments'} boardId={boardId} role={meta.role} me={user} selection={ui.selection} store={store} onFocus={onFocusObject} onCounts={onCounts} />}
+          {store && <CommentsPanel hidden={panel !== 'comments'} boardId={boardId} role={meta.role} me={user} selection={ui.selection} store={store} onFocus={onFocusObject} onCounts={onCounts} bell={bell} />}
           {store && panel === 'ai' && <AIPanel boardId={boardId} role={meta.role} store={store} ctlRef={ctlRef} selection={ui.selection} />}
           {store && panel === 'history' && <HistoryPanel boardId={boardId} role={meta.role} />}
         </aside>

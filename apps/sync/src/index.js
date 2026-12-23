@@ -1,5 +1,6 @@
 // Mirro realtime sync server.
 //  - WebSocket endpoint  /sync/:boardId?token=JWT   (y-websocket protocol)
+//  - WebSocket endpoint  /sync/me/notifications?token=JWT   (tells a browser its bell changed)
 //  - Internal HTTP API   /internal/...  (used by the API service and AI worker so that
 //    REST edits and AI results go through the very same live CRDT document)
 import http from 'node:http';
@@ -17,6 +18,7 @@ import { migrate, poolConfig } from '@mirro/shared/node';
 import { Persistence } from './persistence.js';
 import { RoomManager } from './rooms.js';
 import { DeviceTracker } from './devices.js';
+import { Bells } from './bells.js';
 
 const PORT = Number(process.env.SYNC_PORT || process.env.PORT || 4001);
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret-change-me';
@@ -54,8 +56,9 @@ export async function startSync({ port = PORT, log = console } = {}) {
   }
   const persistence = new Persistence(pool, log);
   const rooms = new RoomManager({ persistence, devices: new DeviceTracker(pool, log), redisPub, redisSub, instanceId, log });
+  const bells = new Bells();
 
-  const server = http.createServer((req, res) => handleHttp(req, res, { rooms, pool, instanceId }).catch((e) => {
+  const server = http.createServer((req, res) => handleHttp(req, res, { rooms, bells, pool, instanceId }).catch((e) => {
     log.error('[sync http]', e);
     json(res, 500, { error: 'internal_error' });
   }));
@@ -64,23 +67,27 @@ export async function startSync({ port = PORT, log = console } = {}) {
   server.on('upgrade', async (req, socket, head) => {
     try {
       const url = new URL(req.url, 'http://x');
+      const forBell = url.pathname === '/sync/me/notifications';
       const m = url.pathname.match(/^\/sync\/([A-Za-z0-9_-]+)$/);
-      if (!m) throw Object.assign(new Error('bad path'), { code: 404 });
-      const boardId = m[1];
+      if (!m && !forBell) throw Object.assign(new Error('bad path'), { code: 404 });
       let payload;
       try {
         payload = jwt.verify(url.searchParams.get('token') || '', JWT_SECRET);
       } catch {
         throw Object.assign(new Error('unauthorized'), { code: 401 });
       }
+      const accept = (use) => wss.handleUpgrade(req, socket, head, (ws) => {
+        ws.isAlive = true;
+        ws.on('pong', () => (ws.isAlive = true));
+        ws.on('error', () => ws.terminate()); // a malformed frame; unhandled, it would stop the whole server
+        use(ws);
+      });
+      if (forBell) return accept((ws) => bells.add(payload.sub, ws));
+      const boardId = m[1];
       const role = await resolveRole(pool, boardId, payload.sub);
       if (!role) throw Object.assign(new Error('forbidden'), { code: 403 });
       const room = await rooms.get(boardId);
-      wss.handleUpgrade(req, socket, head, (ws) => {
-        ws.isAlive = true;
-        ws.on('pong', () => (ws.isAlive = true));
-        room.addConn(ws, { user: { id: payload.sub, name: payload.name }, role, readOnly: !canEdit(role), deviceId: url.searchParams.get('device') });
-      });
+      accept((ws) => room.addConn(ws, { user: { id: payload.sub, name: payload.name }, role, readOnly: !canEdit(role), deviceId: url.searchParams.get('device') }));
     } catch (e) {
       const code = e.code || 500;
       socket.write(`HTTP/1.1 ${code} ${http.STATUS_CODES[code]}\r\nConnection: close\r\n\r\n`);
@@ -112,6 +119,7 @@ export async function startSync({ port = PORT, log = console } = {}) {
     clearInterval(ping);
     clearInterval(links);
     await rooms.shutdown();
+    bells.shutdown();
     await new Promise((r) => server.close(r));
     redisPub?.disconnect();
     redisSub?.disconnect();
@@ -137,7 +145,7 @@ async function readBody(req) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
-async function handleHttp(req, res, { rooms, pool, instanceId }) {
+async function handleHttp(req, res, { rooms, bells, pool, instanceId }) {
   const url = new URL(req.url, 'http://x');
   if (url.pathname === '/health') return json(res, 200, { ok: true, instance: instanceId, rooms: rooms.rooms.size });
   if (!url.pathname.startsWith('/internal/')) return json(res, 404, { error: 'not_found' });
@@ -146,6 +154,11 @@ async function handleHttp(req, res, { rooms, pool, instanceId }) {
   if (url.pathname === '/internal/kick' && req.method === 'POST') {
     const { userId } = await readBody(req);
     for (const room of rooms.rooms.values()) room.kickUser(userId);
+    return json(res, 200, { ok: true });
+  }
+  if (url.pathname === '/internal/notify' && req.method === 'POST') {
+    const { userIds } = await readBody(req);
+    userIds.forEach((id) => bells.ring(id));
     return json(res, 200, { ok: true });
   }
   const m = url.pathname.match(/^\/internal\/boards\/([A-Za-z0-9_-]+)(\/.*)?$/);

@@ -7,7 +7,7 @@ An infinite, multiplayer whiteboard for retros, brainstorms and system design se
 - **Sign-in**: email and password, Google, GitHub, Facebook and Microsoft via Better Auth, with several accounts linkable to one user.
 - **Workspaces and roles**: owner, editor, commenter and viewer, enforced on the server (HTTP and WebSocket); invites, and share links that always expire and can be revoked, ending the access of people who joined through them. Owners can't lower their own role; they hand ownership to someone else.
 - **Persistence and history**: snapshot plus incremental-update storage with compaction, autosaved and named versions, restore (itself undoable).
-- **Comments**: threads on objects or the board, @mentions, reply and mention notifications, resolve and reopen.
+- **Comments**: threads on objects or the board, @mentions, reply and mention notifications that arrive at once, resolve and reopen.
 - **AI facilitator**: cluster, text to diagram, summary with action items, design critique. Runs asynchronously with progress; results land as one CRDT edit that everyone sees and anyone with edit rights can undo.
 - **Extras**: PNG, SVG and PDF export; retro, user journey and system design templates; voice to sticky notes; two sync instances scaled out with Redis pub/sub.
 
@@ -80,6 +80,7 @@ node tests/load/eval-load.js 1000 50   # 1,000 concurrent REST writes from sever
 
 | Suite | What it proves |
 |---|---|
+| `tests/e2e/update.spec.mjs` | A tab left open across a deploy, whose old code can no longer connect, loads the new version by itself and sends the edits made while it was stuck. |
 | `tests/unit/crdt.test.js` | Field-level merges, same-field convergence, character-level text merge, offline creates, delete vs. edit, AI apply/revert (including keeping later human edits), restore as an undoable forward diff. |
 | `tests/unit/devices.test.js` | What a device is missing: nothing, only the latest changes, or a deletion. |
 | `tests/integration/stack.test.js` | Real Postgres and Redis with **two sync instances**: role matrix, 120 concurrent REST writes visible on both instances, read-only sockets can't write, snapshot compaction and reload, version restore and undo, mentions and reply notifications, async AI jobs, share links and their expiry, ownership handover, removing someone from a workspace, device tracking (offline, stalled, returning and removed devices). |
