@@ -7,7 +7,7 @@ import AccountMenu from './AccountMenu.jsx';
 import BoardThumb from './BoardThumb.jsx';
 import { Avatar, RoleSelect, plural, roleLabel, timeAgo } from './kit.jsx';
 import { Logo } from './icons.jsx';
-import { askText } from './overlays.jsx';
+import { askConfirm, askText } from './overlays.jsx';
 
 export default function Home({ user, onLogout }) {
   const [workspaces, setWorkspaces] = useState([]);
@@ -58,6 +58,33 @@ export default function Home({ user, onLogout }) {
       setInvite({ ...invite, email: '' });
       api(`/workspaces/${wid}/members`).then((r) => setMembers(r.members));
     } catch (e2) { setMsg({ text: e2.message, bad: true }); }
+  };
+  const handOver = async (m) => {
+    const ok = await askConfirm({
+      title: `Hand ${ws.name} to ${m.name}?`,
+      body: `${m.name} will be the owner, able to manage the people and every board here. You become an editor, and can't undo this yourself. You still own the boards you created.`,
+      action: 'Hand over',
+    });
+    if (!ok) return;
+    try {
+      await api(`/workspaces/${wid}/handover`, { method: 'POST', body: { user_id: m.id } });
+      setMsg({ text: `${m.name} now owns this workspace. You can still edit its boards.` });
+      load();
+      api(`/workspaces/${wid}/members`).then((r) => setMembers(r.members));
+    } catch (e) { setMsg({ text: e.message, bad: true }); }
+  };
+  const removeMember = async (m) => {
+    const ok = await askConfirm({
+      title: `Remove ${m.name} from ${ws.name}?`,
+      body: `${m.name} loses access to every board here at once, including boards they created or were invited to directly. The boards stay.`,
+      action: 'Remove',
+    });
+    if (!ok) return;
+    try {
+      await api(`/workspaces/${wid}/members/${m.id}`, { method: 'DELETE' });
+      setMsg({ text: `Removed ${m.name}` });
+      api(`/workspaces/${wid}/members`).then((r) => setMembers(r.members));
+    } catch (e) { setMsg({ text: e.message, bad: true }); }
   };
 
   return (
@@ -125,8 +152,14 @@ export default function Home({ user, onLogout }) {
               {members.map((m) => (
                 <li key={m.id}>
                   <Avatar id={m.id} name={m.name} size={34} />
-                  <span className="who"><b>{m.name}</b><span className="muted small">{m.email || `@${m.handle}`}</span></span>
+                  <span className="who"><b>{m.name}{m.id === user.id ? ' (you)' : ''}</b><span className="muted small">{m.email || `@${m.handle}`}</span></span>
                   <span className="muted">{roleLabel(m.role)}</span>
+                  {ws.role === 'owner' && m.id !== user.id && (
+                    <>
+                      <button type="button" className="link" aria-label={`Hand this workspace to ${m.name}`} onClick={() => handOver(m)}>Hand over</button>
+                      <button type="button" className="link" aria-label={`Remove ${m.name}`} onClick={() => removeMember(m)}>Remove</button>
+                    </>
+                  )}
                 </li>
               ))}
             </ul>

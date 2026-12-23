@@ -2,7 +2,7 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { Check, Copy, Link2, Plus } from 'lucide-react';
 import { api } from '../api.js';
 import { Avatar, RoleSelect, roleLabel } from './kit.jsx';
-import { Modal } from './overlays.jsx';
+import { Modal, askConfirm, toast } from './overlays.jsx';
 
 const LINK_ROLES = ['editor', 'commenter', 'viewer'];
 
@@ -33,6 +33,22 @@ export default function ShareDialog({ boardId, me, onClose }) {
     await api(`/boards/${boardId}/members`, { method: 'POST', body: { user_id: m.id, role } });
     load();
   };
+  const handOver = async (m) => {
+    const keepsRole = members.find((x) => x.id === me.id)?.source === 'workspace';
+    const ok = await askConfirm({
+      title: `Hand this board to ${m.name}?`,
+      body: `${m.name} will be the owner, able to manage people and links or delete the board. ${keepsRole
+        ? 'You stay an owner too, because the board is in your workspace.'
+        : "You become an editor, and can't undo this yourself."}`,
+      action: 'Hand over',
+    });
+    if (!ok) return;
+    try {
+      const { role } = await api(`/boards/${boardId}/handover`, { method: 'POST', body: { user_id: m.id } });
+      if (role === 'owner') { setMsg({ text: `${m.name} is now an owner of this board.` }); load(); }
+      else { onClose(); toast(`${m.name} now owns this board. You can still edit it.`); }
+    } catch (e) { setMsg({ text: e.message, bad: true }); }
+  };
   const removeMember = async (m) => { await api(`/boards/${boardId}/members/${m.id}`, { method: 'DELETE' }); load(); };
   const copy = async (token) => {
     try { await navigator.clipboard.writeText(url(token)); } catch { return; }
@@ -61,12 +77,11 @@ export default function ShareDialog({ boardId, me, onClose }) {
           <li key={m.id}>
             <Avatar id={m.id} name={m.name} size={34} />
             <span className="who"><b>{m.name}{m.id === me.id ? ' (you)' : ''}</b><span className="muted small">{m.email || `@${m.handle}`}{m.source === 'workspace' ? ' · from the workspace' : ''}</span></span>
-            {m.source === 'board' ? (
-              <>
-                <RoleSelect className="quiet" value={m.role} onChange={(role) => setRole(m, role)} />
-                {m.id !== me.id && <button type="button" className="link" onClick={() => removeMember(m)}>Remove</button>}
-              </>
-            ) : <span className="muted">{roleLabel(m.role)}</span>}
+            {m.source === 'board' && m.id !== me.id
+              ? <RoleSelect className="quiet" value={m.role} onChange={(role) => setRole(m, role)} />
+              : <span className="muted">{roleLabel(m.role)}</span>}
+            {m.id !== me.id && <button type="button" className="link" aria-label={`Hand this board to ${m.name}`} onClick={() => handOver(m)}>Hand over</button>}
+            {m.source === 'board' && m.id !== me.id && <button type="button" className="link" onClick={() => removeMember(m)}>Remove</button>}
           </li>
         ))}
       </ul>
