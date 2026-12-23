@@ -16,11 +16,10 @@ Project **Settings → Shared Variables**, add:
 
 | Name | Value |
 |---|---|
-| `JWT_SECRET` | a long random string (e.g. `openssl rand -hex 32`) |
-| `INTERNAL_TOKEN` | another long random string |
 | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` |
 | `REDIS_URL` | `${{Redis.REDIS_URL}}` |
-| `BETTER_AUTH_SECRET` | another long random string (signs sign-in sessions) |
+
+The signing secrets (`JWT_SECRET`, `INTERNAL_TOKEN`, `BETTER_AUTH_SECRET`) need no setup: on first boot the services generate random values and keep them in Postgres. To manage one yourself, set it here as a shared variable (e.g. `openssl rand -hex 32`) and it takes precedence.
 
 Then share them with every Mirro service (each service's **Variables → Shared variables**).
 
@@ -104,6 +103,26 @@ MIRRO_URL=https://<your-api-domain> npx playwright test        # optional: brows
 
 Then open `https://<your-api-domain>`, create an account, and open the same board in two browsers.
 
+## Web client on Vercel (optional)
+
+The api serves the web client itself, so this is only needed to give the client its own address. Vercel then hosts the static files and nothing else; the api, sync, worker, Postgres and Redis stay where they are.
+
+```
+browser ── page, /api ──> Vercel ── /api forwarded ──> backend
+browser ── live-editing WebSocket (/sync) ───────────> backend
+```
+
+`/api` goes through Vercel so that sign-in cookies belong to the address people see, which browsers accept, and so that the test hooks work on that address. The WebSocket goes straight to the backend, because Vercel does not document WebSockets through a forwarded path.
+
+1. https://vercel.com/new → import this repo. Keep every build setting as it is; `vercel.mjs` sets them.
+2. Add the environment variable `MIRRO_BACKEND_URL` = the backend's public `https://` address. It is read when Vercel builds, so **redeploy after changing it**. Without it the page loads, but nothing can sign in.
+3. On the **api**, set `BETTER_AUTH_URL` to the Vercel production address (no trailing slash) and restart it. For the sign-in providers (3b), use the Vercel address in the callback URLs too.
+4. Check: `curl https://<project>.vercel.app/api/health` answers `{"ok":true}`, and a board opened there shows "● Live".
+
+Preview deployments have their own addresses, so signing in on one fails until its address is added to `TRUSTED_ORIGINS` on the api (comma-separated).
+
+Sign-in attempts are limited per visitor using the `x-vercel-forwarded-for` header, which Vercel sets (then `x-real-ip`, which Railway overwrites with Vercel's address). Someone calling the backend's own address directly can forge the Vercel header, so attempts are also limited per account: 20 in 15 minutes, reset by a successful sign-in.
+
 ## Keeping it up until the deadline
 
 - Each service: **Settings → Deploy → Restart policy: Always**.
@@ -117,7 +136,6 @@ Run everything in one container (still separate processes) with Postgres and Red
 ```
 MIRRO_SERVICE=all
 EVAL_HOOKS=1
-JWT_SECRET=...  INTERNAL_TOKEN=...
 DATABASE_URL=${{Postgres.DATABASE_URL}}
 REDIS_URL=${{Redis.REDIS_URL}}
 ANTHROPIC_API_KEY=...   # optional

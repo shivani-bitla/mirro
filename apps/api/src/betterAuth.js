@@ -8,6 +8,7 @@
 // roles, the sync server and the eval hooks are unchanged.
 import { betterAuth } from 'better-auth';
 import { getMigrations } from 'better-auth/db/migration';
+import { signInLimitHooks } from './signInLimit.js';
 
 export const PROVIDERS = {
   google: { label: 'Google', id: 'GOOGLE_CLIENT_ID', secret: 'GOOGLE_CLIENT_SECRET' },
@@ -59,6 +60,7 @@ export function authOptions(pool, { onUserCreated, env = process.env } = {}) {
     verification: { modelName: 'auth_verification' },
     emailAndPassword: { enabled: true, minPasswordLength: 8, autoSignIn: true },
     socialProviders: socialProviders(env),
+    hooks: signInLimitHooks(),
     databaseHooks: {
       user: {
         create: { after: async (user) => onUserCreated?.(user) },
@@ -69,7 +71,15 @@ export function authOptions(pool, { onUserCreated, env = process.env } = {}) {
         },
       },
     },
-    advanced: { useSecureCookies: baseURL.startsWith('https://') },
+    advanced: {
+      useSecureCookies: baseURL.startsWith('https://'),
+      // Sign-in attempts are limited per visitor address. Behind Vercel, x-forwarded-for
+      // ends up holding Vercel's address, so everyone would share one limit. Vercel puts
+      // the visitor's own address in x-real-ip and x-vercel-forwarded-for, and some hosts
+      // (Railway) overwrite x-real-ip, so the Vercel-only header is read first. A direct
+      // caller can forge it, which is why signInLimit.js also limits attempts per account.
+      ipAddress: { ipAddressHeaders: ['x-vercel-forwarded-for', 'x-real-ip', 'x-forwarded-for'] },
+    },
   };
 }
 

@@ -1,5 +1,10 @@
 import React, { useEffect, useState, useCallback } from 'react';
+import { Bookmark, Clock, RotateCcw } from 'lucide-react';
 import { api } from '../api.js';
+import { Time, plural } from './kit.jsx';
+import { askConfirm, askText } from './overlays.jsx';
+
+const KIND_ICON = { manual: Bookmark, 'pre-restore': RotateCcw };
 
 export default function HistoryPanel({ boardId, role }) {
   const [versions, setVersions] = useState([]);
@@ -10,13 +15,13 @@ export default function HistoryPanel({ boardId, role }) {
   useEffect(() => { load(); }, [load]);
 
   const save = async () => {
-    const label = prompt('Name this version', `Version ${new Date().toLocaleString()}`);
+    const label = await askText({ title: 'Save this version', label: 'Version name', value: `Version ${new Date().toLocaleString()}`, action: 'Save version' });
     if (!label) return;
     await api(`/boards/${boardId}/versions`, { method: 'POST', body: { label } });
     load();
   };
   const restore = async (v) => {
-    if (!confirm(`Restore "${v.label}"? Everyone will see the board change. You can undo it from the AI panel or by restoring "Before restore".`)) return;
+    if (!(await askConfirm({ title: `Restore “${v.label}”?`, body: 'The board changes for everyone on it. The current state is saved first as “Before restore”, so you can go back.', action: 'Restore' }))) return;
     setBusy(v.id);
     try {
       const r = await api(`/boards/${boardId}/versions/${v.id}/restore`, { method: 'POST' });
@@ -28,20 +33,24 @@ export default function HistoryPanel({ boardId, role }) {
 
   return (
     <div className="panel">
-      <div className="row">
-        <span className="muted small">Autosaves every few minutes of activity, plus named versions.</span>
-        <div className="spacer" />
-        {canEdit && <button onClick={save}>Save version</button>}
-      </div>
-      {msg && <div className="note small">{msg}</div>}
-      {versions.map((v) => (
-        <div key={v.id} className="version">
-          <div><b>{v.label}</b> <span className="muted small">{v.kind}</span></div>
-          <div className="muted small">{new Date(v.created_at).toLocaleString()} · {v.object_count} objects{v.created_by_name ? ` · ${v.created_by_name}` : ''}</div>
-          {canEdit && <button className="small" disabled={busy === v.id} onClick={() => restore(v)}>{busy === v.id ? 'Restoring…' : 'Restore'}</button>}
-        </div>
-      ))}
-      {!versions.length && <div className="muted small">No versions yet. Save one, or keep editing and an autosave appears.</div>}
+      <p className="muted">Mirro saves a version every few minutes while people edit. Save your own before a big change.</p>
+      {canEdit && <button onClick={save}><Bookmark size={16} />Save this version</button>}
+      {msg && <div className="note">{msg}</div>}
+      {versions.length > 0 && (
+        <ol className="timeline">
+          {versions.map((v) => {
+            const Icon = KIND_ICON[v.kind] || Clock;
+            return (
+              <li key={v.id}>
+                <span className="timeline-icon"><Icon size={15} /></span>
+                <div className="who"><b>{v.label}</b><span className="muted small"><Time at={v.created_at} /> · {plural(v.object_count, 'object')}{v.created_by_name ? ` · ${v.created_by_name}` : ''}</span></div>
+                {canEdit && <button disabled={busy === v.id} onClick={() => restore(v)}>{busy === v.id ? 'Restoring…' : 'Restore'}</button>}
+              </li>
+            );
+          })}
+        </ol>
+      )}
+      {!versions.length && <div className="panel-empty"><b>No versions yet</b><span className="muted">Keep editing and the first one appears by itself.</span></div>}
     </div>
   );
 }

@@ -1,12 +1,14 @@
 // Imperative canvas controller: camera, tools, pointer/keyboard interaction,
 // text editing overlay, and the render loop. React only renders chrome around it.
-import { drawScene, drawGrid, drawObject, FONT, layoutText } from './render.js';
+import { drawCommentCounts, drawScene, drawGrid, drawObject, FONT, layoutText, onFontsLoaded } from './render.js';
 import { connectorPoints, distToSegment, intersects, contains, boundsOf, rectOf } from './geometry.js';
-import { DEFAULTS } from '@mirro/shared';
+import { ACCENT, DEFAULTS, NOTE } from '@mirro/shared';
+import { askText } from '../ui/overlays.jsx';
 
 const HANDLE = 9; // px
 const MIN_ZOOM = 0.03, MAX_ZOOM = 6;
-export const STICKY_COLORS = ['#fff176', '#ffcc80', '#f48fb1', '#ce93d8', '#90caf9', '#80deea', '#a5d6a7', '#e0e0e0'];
+const CANVAS_BG = '#f4f4f1';
+export const STICKY_COLORS = Object.values(NOTE);
 
 export class CanvasController {
   constructor({ canvas, host, store, onChange }) {
@@ -56,10 +58,12 @@ export class CanvasController {
         else if (this.editing && data?.has(this.editing.id)) this.syncEditorFromDoc();
         this.emitChange();
       }
-      if (type === 'load' && !this.hasSavedCam) this.zoomToFit();
+      if (type === 'load' || (type === 'status' && store.synced)) this.fitOnOpen();
       this.dirty = true;
     });
     store.awareness.on('change', () => (this.dirty = true));
+    this.offFonts = onFontsLoaded(() => { this.dirty = true; this.positionEditor(); });
+    if (store.synced) this.fitOnOpen();
     this.raf = requestAnimationFrame(this.loop);
   }
 
@@ -74,6 +78,7 @@ export class CanvasController {
     this.ro.disconnect();
     this.bindings.forEach((u) => u());
     this.unsub();
+    this.offFonts();
     this.editor?.remove();
   }
 
@@ -145,6 +150,14 @@ export class CanvasController {
     const zoom = Math.max(MIN_ZOOM, Math.min(1.5, Math.min((this.w - pad * 2) / (b.w || 1), (this.h - pad * 2) / (b.h || 1))));
     this.cam = { zoom, x: b.x + b.w / 2 - this.w / 2 / zoom, y: b.y + b.h / 2 - this.h / 2 / zoom };
     this.camChanged();
+  }
+
+  /** First visit to a board: show all of it. The local cache is empty then, so this
+   *  has to wait for the objects to arrive from the server. */
+  fitOnOpen() {
+    if (this.hasSavedCam || this.fitted) return;
+    this.zoomToFit();
+    this.fitted = this.store.synced || this.store.cache.size > 0;
   }
 
   focusObject(id) {
@@ -362,7 +375,7 @@ export class CanvasController {
     const dragged = r.w * this.cam.zoom > 8 && r.h * this.cam.zoom > 8 && type !== 'sticky';
     const box = dragged ? r : { x: d.start.x - def.w / 2, y: d.start.y - def.h / 2, w: def.w, h: def.h };
     const fields = { type, x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.w), h: Math.round(box.h), text: '' };
-    if (type === 'sticky') fields.fill = this.lastStickyColor || '#fff176';
+    if (type === 'sticky') fields.fill = this.lastStickyColor || NOTE.yellow;
     if (type === 'frame') {
       fields.text = 'Frame';
       const min = Math.min(0, ...this.store.list().map((o) => o.z || 0));
@@ -414,7 +427,7 @@ export class CanvasController {
     const onFrameBody = hit?.type === 'frame' && wp.y > hit.y + 56;
     if (hit && !onFrameBody) this.startEditing(hit.id);
     else {
-      const id = this.store.create({ type: 'sticky', x: Math.round(wp.x - 100), y: Math.round(wp.y - 100), fill: this.lastStickyColor || '#fff176' });
+      const id = this.store.create({ type: 'sticky', x: Math.round(wp.x - 100), y: Math.round(wp.y - 100), fill: this.lastStickyColor || NOTE.yellow });
       this.select([id]);
       this.startEditing(id);
     }
@@ -424,6 +437,8 @@ export class CanvasController {
   onKeyDown(e) {
     const t = e.target;
     if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+    // let Space and Enter press a button that has keyboard focus
+    if ((e.code === 'Space' || e.key === 'Enter') && t?.closest?.('button, a, select, summary')) return;
     const mod = e.ctrlKey || e.metaKey;
     const ro = this.store.readOnly;
     if (e.code === 'Space') { this.spaceDown = true; this.updateCursor(); e.preventDefault(); return; }
@@ -481,8 +496,8 @@ export class CanvasController {
     const o = this.store.get(id);
     if (!o || this.store.readOnly) return;
     if (o.type === 'connector') {
-      const label = prompt('Connector label', o.text || '');
-      if (label !== null) this.store.update(id, { text: label });
+      askText({ title: 'Connector label', label: 'Text shown on the line', value: o.text || '', optional: true, action: 'Save' })
+        .then((label) => label !== null && this.store.get(id) && this.store.update(id, { text: label }));
       return;
     }
     this.finishEditing();
@@ -536,7 +551,7 @@ export class CanvasController {
       fontSize: `${size * z}px`, fontFamily: FONT,
       padding: `${(o.type === 'sticky' ? 14 : o.type === 'text' ? 4 : 10) * z}px`,
       textAlign: o.type === 'text' || isFrame ? 'left' : 'center',
-      background: o.type === 'sticky' ? o.fill || '#fff176' : 'rgba(255,255,255,0.95)',
+      background: o.type === 'sticky' ? o.fill || NOTE.yellow : 'rgba(255,255,255,0.95)',
       fontWeight: isFrame ? 600 : 400,
     });
   }
@@ -570,19 +585,19 @@ export class CanvasController {
   render() {
     const { ctx, cam, dpr } = this;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = '#f7f7f9';
+    ctx.fillStyle = CANVAS_BG;
     ctx.fillRect(0, 0, this.w, this.h);
     ctx.setTransform(dpr * cam.zoom, 0, 0, dpr * cam.zoom, -cam.x * cam.zoom * dpr, -cam.y * cam.zoom * dpr);
     const view = this.viewRect();
     drawGrid(ctx, view, cam.zoom);
     const get = (id) => this.store.get(id);
-    this.stats.drawn = drawScene(ctx, this.store.list(), { view, zoom: cam.zoom, get, editingId: this.editing?.id, commentCounts: this.commentCounts });
+    this.stats.drawn = drawScene(ctx, this.store.list(), { view, zoom: cam.zoom, get, editingId: this.editing?.id });
 
     // previews
     const d = this.drag;
     if (d?.kind === 'create') {
       const r = normRect(d.start, d.cur);
-      ctx.strokeStyle = '#5b5bd6';
+      ctx.strokeStyle = ACCENT;
       ctx.setLineDash([6 / cam.zoom, 4 / cam.zoom]);
       ctx.lineWidth = 1.5 / cam.zoom;
       ctx.strokeRect(r.x, r.y, r.w, r.h);
@@ -606,7 +621,7 @@ export class CanvasController {
     }
 
     // my selection
-    ctx.strokeStyle = '#5b5bd6';
+    ctx.strokeStyle = ACCENT;
     ctx.lineWidth = 2 / cam.zoom;
     for (const id of this.selection) {
       const o = get(id);
@@ -614,7 +629,7 @@ export class CanvasController {
       if (o.type === 'connector') {
         const p = connectorPoints(o, get);
         if (!p) continue;
-        ctx.fillStyle = '#5b5bd6';
+        ctx.fillStyle = ACCENT;
         for (const q of [p.a, p.b]) {
           ctx.beginPath();
           ctx.arc(q.x, q.y, 5 / cam.zoom, 0, Math.PI * 2);
@@ -625,6 +640,8 @@ export class CanvasController {
       ctx.strokeRect(o.x, o.y, o.w, o.h);
     }
 
+    drawCommentCounts(ctx, this.commentCounts, { view, zoom: cam.zoom, get });
+
     // screen-space overlays
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     if (this.selection.size === 1 && !this.store.readOnly) {
@@ -632,19 +649,21 @@ export class CanvasController {
       if (o && o.type !== 'connector') {
         const a = this.toScreen(o.x, o.y), b = this.toScreen(o.x + o.w, o.y + o.h);
         ctx.fillStyle = '#fff';
-        ctx.strokeStyle = '#5b5bd6';
+        ctx.strokeStyle = ACCENT;
         ctx.lineWidth = 1.5;
         for (const [hx, hy] of [[a.x, a.y], [b.x, a.y], [a.x, b.y], [b.x, b.y]]) {
-          ctx.fillRect(hx - 5, hy - 5, 10, 10);
-          ctx.strokeRect(hx - 5, hy - 5, 10, 10);
+          ctx.beginPath();
+          ctx.roundRect ? ctx.roundRect(hx - 5, hy - 5, 10, 10, 3) : ctx.rect(hx - 5, hy - 5, 10, 10);
+          ctx.fill();
+          ctx.stroke();
         }
       }
     }
     if (d?.kind === 'marquee') {
       const r = normRect(d.start, d.cur);
       const a = this.toScreen(r.x, r.y);
-      ctx.fillStyle = 'rgba(91,91,214,0.08)';
-      ctx.strokeStyle = 'rgba(91,91,214,0.7)';
+      ctx.fillStyle = 'rgba(36,71,240,0.08)';
+      ctx.strokeStyle = 'rgba(36,71,240,0.7)';
       ctx.lineWidth = 1;
       ctx.fillRect(a.x, a.y, r.w * cam.zoom, r.h * cam.zoom);
       ctx.strokeRect(a.x, a.y, r.w * cam.zoom, r.h * cam.zoom);
@@ -660,6 +679,10 @@ export class CanvasController {
       ctx.lineTo(s.x + 7.5, s.y + 12);
       ctx.lineTo(s.x + 14, s.y + 12);
       ctx.closePath();
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 2;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
       ctx.fill();
       ctx.font = `600 12px ${FONT}`;
       const tw = ctx.measureText(p.user.name).width;

@@ -10,7 +10,8 @@ import { syncUrl, deviceId } from '../api.js';
 
 export const LOCAL = 'local-user'; // origin of this browser's own edits (the only ones it can undo)
 
-const COLORS = ['#e53935', '#8e24aa', '#3949ab', '#039be5', '#00897b', '#7cb342', '#fb8c00', '#6d4c41', '#d81b60', '#5e35b1'];
+// people: every colour carries white text at 4.5:1 or better, and none is close to the selection blue
+const COLORS = ['#c92a2a', '#a61e4d', '#862e9c', '#5f3dc4', '#0b7285', '#087f5b', '#247a36', '#a8510b', '#7c4a21', '#495057'];
 export function colorFor(id) {
   let h = 0;
   for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0;

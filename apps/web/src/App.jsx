@@ -83,5 +83,5 @@ function JoinShare({ token }) {
       .then(({ board_id }) => go(`/b/${board_id}`))
       .catch((e) => setErr(e.message));
   }, [token]);
-  return <div className="center">{err ? <div className="error">{err} <a href="#/">Go home</a></div> : 'Joining board…'}</div>;
+  return <div className="center">{err ? <><h1>This link doesn't work</h1><p className="muted">{err}</p><a className="button" href="#/">Go to your boards</a></> : <span className="muted">Joining board…</span>}</div>;
 }

@@ -34,9 +34,12 @@ export async function api(path, { method = 'GET', body } = {}) {
   return data;
 }
 
+/**
+ * The live-editing WebSocket. It is on the page's own address, unless the client is
+ * hosted apart from the backend (Vercel), where it goes straight to the backend.
+ */
 export function syncUrl() {
-  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  return `${proto}://${location.host}/sync`;
+  return `${(import.meta.env.BACKEND_ORIGIN || location.origin).replace(/^http/, 'ws')}/sync`;
 }
 
 /** Call a Better Auth endpoint (cookie session). */

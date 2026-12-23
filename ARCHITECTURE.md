@@ -115,6 +115,8 @@ Every sync instance subscribes to `mirro:board:<id>` while it holds that board. 
 
 Browsers can land on any instance (the api's `/sync` proxy round-robins). Internal REST and AI calls for a board go to a consistent-hash "home" instance (`syncOrder`), so a REST `POST` followed by a `GET` always reads its own write. `tests/integration/stack.test.js` runs two sync instances and checks REST writes and WebSocket clients converge across both.
 
+The web client can also be hosted apart from the api, on Vercel (`vercel.mjs`). Vercel forwards `/api` to the backend, so cookies stay first-party and there is no cross-origin sign-in, while the browser opens the `/sync` WebSocket on the backend directly. That is safe across origins because the socket is authorised by the JWT in its URL, not by a cookie. `MIRRO_BACKEND_URL`, read at build time, sets both.
+
 ## Performance at 2,000 objects
 
 - One snapshot read per load; the client also opens from IndexedDB instantly on repeat visits.
