@@ -431,6 +431,14 @@ d('Mirro stack', () => {
       await http('DELETE', `${L}/${long.token}`, t.owner_token);
       expect((await http('PATCH', `${L}/${long.token}`, t.owner_token, { expires_in_days: 1 })).status).toBe(404);
 
+      // or picks the exact time, which can't have passed
+      const at = new Date(Date.now() + 90 * 60_000).toISOString();
+      expect((await http('PATCH', `${L}/${link.token}`, t.owner_token, { expires_at: at })).body.expires_at).toBe(at);
+      expect((await http('POST', L, t.owner_token, { role: 'viewer', expires_at: at })).body.expires_at).toBe(at);
+      for (const bad of [null, '', 'soon', Date.now() + 1e6, new Date(Date.now() - 1000).toISOString(), new Date(Date.now() + 366 * 86400_000).toISOString()]) {
+        expect((await http('POST', L, t.owner_token, { role: 'viewer', expires_at: bad })).status).toBe(400);
+      }
+
       // links made before links expired have no date and keep working
       await pool.query('UPDATE share_links SET expires_at = NULL WHERE token = $1', [link.token]);
       expect(await join(link.token, await guest(3))).toBe(200);
@@ -489,6 +497,63 @@ d('Mirro stack', () => {
       // removing someone who joined by link removes them, though the link goes on
       await http('DELETE', `${B}/members/${cat.id}`, t.owner_token);
       expect(await role(cat)).toBe(undefined);
+    } finally { await pool.end(); }
+  });
+
+  it('a share link says what it offers without an account, and an ended one says why', async () => {
+    const t = (await http('POST', '/api/eval/session')).body;
+    const B = `/api/boards/${t.board_id}`;
+    const L = `${B}/share-links`;
+    const owner = (await http('GET', '/api/auth/me', t.owner_token)).body.user;
+    const { title } = (await http('GET', B, t.owner_token)).body.board;
+    const person = async (name) => (await http('POST', '/api/auth/register', null, { email: `${name}${Date.now()}@t.io`, password: 'secret12', name })).body.token;
+    const [gia, hal] = await Promise.all(['gia', 'hal'].map(person));
+    const makeLink = async (role) => (await http('POST', L, t.owner_token, { role })).body;
+    const offer = async (token) => (await http('GET', `/api/share/${token}`)).body;
+    const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+    try {
+      const link = await makeLink('editor');
+      expect(await offer(link.token)).toEqual({ state: 'working', role: 'editor', shared_by: owner.name, board_title: title, ends_at: link.expires_at });
+      expect((await http('GET', '/api/share/nope')).body.error).toBe('invalid_link');
+
+      expect((await http('POST', `/api/share/${link.token}/join`, gia)).body.joined).toBe(true);
+      expect((await http('POST', `/api/share/${link.token}/join`, gia)).body.joined).toBe(false);
+      await http('POST', `/api/share/${link.token}/join`, hal);
+      expect((await http('GET', L, t.owner_token)).body.links[0].people.map((p) => p.name)).toEqual(['gia', 'hal']);
+      expect((await http('GET', B, gia)).body.by_link).toEqual({ shared_by: owner.name, expires_at: link.expires_at });
+      expect((await http('GET', B, t.editor_token)).body.by_link).toBe(null);
+      // a role from the owner that is as strong doesn't end, so there is nothing to warn about
+      const halId = (await http('GET', '/api/auth/me', hal)).body.user.id;
+      await http('POST', `${B}/members`, t.owner_token, { user_id: halId, role: 'editor' });
+      expect((await http('GET', B, hal)).body.by_link).toBe(null);
+
+      // moving the end reaches boards that are open, so they show the right time
+      const { p } = await connect(syncA.port, t.board_id, gia);
+      const closed = new Promise((done) => { p.on('connection-close', (ev) => done(ev?.code)); });
+      await http('PATCH', `${L}/${link.token}`, t.owner_token, { expires_in_days: 1 });
+      expect(await closed).toBe(4001);
+      p.destroy();
+
+      await pool.query("UPDATE share_links SET expires_at = now() - interval '1 hour' WHERE token = $1", [link.token]);
+      const ended = await offer(link.token);
+      expect(ended).toMatchObject({ state: 'expired', shared_by: owner.name });
+      expect(ended).not.toHaveProperty('board_title'); // only for people who can open the board, or could
+      const out = await http('GET', B, gia);
+      expect([out.status, out.body.error]).toEqual([404, 'link_ended']);
+      expect(out.body.link).toEqual({ ...ended, board_title: title });
+      expect((await http('GET', B, await person('ivy'))).body).toEqual({ error: 'not_found', message: 'Board not found' });
+
+      // deleting an expired link doesn't change why it ended; revoking a working one does
+      await http('DELETE', `${L}/${link.token}`, t.owner_token);
+      expect(await offer(link.token)).toEqual(ended);
+      const other = await makeLink('viewer');
+      await http('DELETE', `${L}/${other.token}`, t.owner_token);
+      const revoked = await offer(other.token);
+      expect(revoked.state).toBe('revoked');
+      expect(new Date(revoked.ends_at) <= Date.now() + 1000).toBe(true);
+
+      await http('DELETE', B, t.owner_token);
+      expect((await http('GET', `/api/share/${other.token}`)).status).toBe(404);
     } finally { await pool.end(); }
   });
 

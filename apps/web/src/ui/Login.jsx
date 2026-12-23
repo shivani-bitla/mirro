@@ -2,8 +2,10 @@ import React, { useEffect, useState } from 'react';
 import { api, auth, ba, startSocial } from '../api.js';
 import { BrandIcon, Logo } from './icons.jsx';
 import LoginScene from './LoginScene.jsx';
+import { Invitation } from './ShareLink.jsx';
 
-export default function Login({ onAuthed, note, error }) {
+/** `invite` is a working share link: the page then leads with the board, and signing in opens it. */
+export default function Login({ onAuthed, note, error, invite }) {
   const [mode, setMode] = useState('login');
   const [form, setForm] = useState({ email: '', password: '', name: '' });
   const [err, setErr] = useState(error || null);
@@ -42,10 +44,17 @@ export default function Login({ onAuthed, note, error }) {
       <div className="auth-side">
         <Logo size={28} />
         <form className="auth-form" onSubmit={submit}>
-          <div>
-            <h1>{isLogin ? 'Sign in to Mirro' : 'Create your account'}</h1>
-            <p className="muted">A shared whiteboard for retros, brainstorms and system design.</p>
-          </div>
+          {invite ? (
+            <>
+              <Invitation link={invite} />
+              <p className="muted">Mirro is a shared whiteboard. {isLogin ? 'Sign in' : 'Create an account'} to open the board.</p>
+            </>
+          ) : (
+            <div>
+              <h1>{isLogin ? 'Sign in to Mirro' : 'Create your account'}</h1>
+              <p className="muted">A shared whiteboard for retros, brainstorms and system design.</p>
+            </div>
+          )}
           {note && <p className="note">{note}</p>}
           {providers.length > 0 && (
             <>
@@ -66,7 +75,7 @@ export default function Login({ onAuthed, note, error }) {
             {!isLogin && <span className="hint">At least 8 characters</span>}
           </label>
           {err && <div className="error" role="alert">{err}</div>}
-          <button className="primary large" disabled={busy}>{busy ? 'One moment…' : isLogin ? 'Sign in' : 'Create account'}</button>
+          <button className="primary large" disabled={busy}>{busy ? 'One moment…' : `${isLogin ? 'Sign in' : 'Create account'}${invite ? ' and open the board' : ''}`}</button>
           <p className="muted switch">
             {isLogin ? 'New to Mirro?' : 'Already have an account?'}{' '}
             <button type="button" className="link" onClick={() => { setErr(null); setMode(isLogin ? 'register' : 'login'); }}>

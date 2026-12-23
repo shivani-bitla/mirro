@@ -12,10 +12,11 @@ export const SYNC_URLS = (process.env.SYNC_INTERNAL_URLS || process.env.SYNC_INT
 export const id = (prefix) => `${prefix}_${crypto.randomBytes(9).toString('base64url')}`;
 
 export class HttpError extends Error {
-  constructor(status, code, message) {
+  constructor(status, code, message, details) {
     super(message || code);
     this.status = status;
     this.code = code;
+    this.details = details; // sent along with the error
   }
 }
 
@@ -44,11 +45,27 @@ export function authMiddleware(pool) {
   });
 }
 
+/** SQL for the state of share link `s`, and when it ends or ended. An expired link that is deleted later still expired. */
+export const LINK_STATE = `
+  CASE WHEN s.revoked_at < COALESCE(s.expires_at, 'infinity') THEN 'revoked' WHEN s.expires_at <= now() THEN 'expired' ELSE 'working' END AS state,
+  LEAST(s.revoked_at, s.expires_at) AS ends_at`;
+
+/** The refusal for someone without a role here. If they joined through a link that has ended, it says so. */
+async function noAccess(pool, boardId, userId) {
+  const { rows } = await pool.query(
+    `SELECT b.title AS board_title, u.name AS shared_by, s.role, ${LINK_STATE}
+     FROM share_link_members l JOIN share_links s ON s.token = l.token JOIN boards b ON b.id = s.board_id LEFT JOIN users u ON u.id = s.created_by
+     WHERE s.board_id = $1 AND l.user_id = $2 AND b.deleted_at IS NULL ORDER BY ends_at DESC LIMIT 1`, [boardId, userId]);
+  return rows[0]
+    ? new HttpError(404, 'link_ended', 'The share link you joined with has ended', { link: rows[0] })
+    : new HttpError(404, 'not_found', 'Board not found');
+}
+
 /** Load the caller's role on :boardId and reject if below `needed`. Sets req.role. */
 export function requireBoardRole(pool, needed) {
   return wrap(async (req, _res, next) => {
     const role = await resolveRole(pool, req.params.boardId, req.user.id);
-    if (!role) throw new HttpError(404, 'not_found', 'Board not found');
+    if (!role) throw await noAccess(pool, req.params.boardId, req.user.id);
     if (!roleAtLeast(role, needed)) throw new HttpError(403, 'forbidden', `Requires ${needed} role (you are ${role})`);
     req.role = role;
     next();

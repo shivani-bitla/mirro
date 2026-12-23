@@ -14,6 +14,7 @@ import CommentsPanel from './CommentsPanel.jsx';
 import AIPanel from './AIPanel.jsx';
 import HistoryPanel from './HistoryPanel.jsx';
 import ShareDialog from './ShareDialog.jsx';
+import { LinkAccess, LinkEnded } from './ShareLink.jsx';
 import AccountMenu from './AccountMenu.jsx';
 import { Avatar, Menu, plural, roleLabel } from './kit.jsx';
 import { Mark } from './icons.jsx';
@@ -46,10 +47,12 @@ export default function Board({ boardId, user, onLogout }) {
   const [, setTick] = useState(0);
   const [hud, setHud] = useState(null);
   const [bell, ringBell] = useReducer((n) => n + 1, 0);
+  const [justJoined] = useState(() => location.hash.endsWith('?joined')); // through a share link
 
   useEffect(() => {
-    api(`/boards/${boardId}`).then(setMeta).catch((e) => setError(e.message));
-  }, [boardId]);
+    api(`/boards/${boardId}`).then(setMeta).catch(setError);
+    if (justJoined) history.replaceState(null, '', `#/b/${boardId}`);
+  }, [boardId, justJoined]);
 
   useEffect(() => {
     if (!meta) return;
@@ -58,7 +61,7 @@ export default function Board({ boardId, user, onLogout }) {
     const off = s.on((type) => {
       if (type === 'status') setStatus(s.synced && s.status === 'connected' ? 'live' : s.status);
       if (type === 'undo' || type === 'actions' || type === 'objects') setTick((t) => t + 1);
-      if (type === 'permissions-changed') api(`/boards/${boardId}`).then(setMeta).catch((e) => setError(e.message));
+      if (type === 'permissions-changed') api(`/boards/${boardId}`).then(setMeta).catch(setError);
     });
     const onAw = () => setPeers(s.peers());
     s.awareness.on('change', onAw);
@@ -148,7 +151,8 @@ export default function Board({ boardId, user, onLogout }) {
   const onFocusObject = useCallback((id) => ctlRef.current?.focusObject(id), []);
   const onCounts = useCallback((m) => ctlRef.current?.setCommentCounts(m), []);
 
-  if (error) return <div className="center"><h1>This board can't be opened</h1><p className="muted">{error}</p><a className="button" href="#/">Back to all boards</a></div>;
+  if (error?.link) return <LinkEnded link={error.link} user={user} joined />;
+  if (error) return <div className="center"><h1>This board can't be opened</h1><p className="muted">{error.message}</p><a className="button" href="#/">Back to all boards</a></div>;
   if (!meta) return <div className="center muted">Opening board…</div>;
 
   const goToPeer = (p) => {
@@ -166,7 +170,9 @@ export default function Board({ boardId, user, onLogout }) {
         <a className="home-link" href="#/" aria-label="All boards" title="All boards"><Mark size={26} /></a>
         <button className="title-btn" onClick={rename} title={ro ? undefined : 'Rename'}>{meta.board.title}</button>
         <span className={`status ${status}`}>{STATUS[status] || STATUS.connecting}</span>
-        {ro && store && <span className="pill">{roleLabel(meta.role)}</span>}
+        {meta.by_link
+          ? <LinkAccess role={meta.role} access={meta.by_link} user={user} startOpen={justJoined} />
+          : ro && store && <span className="pill">{roleLabel(meta.role)}</span>}
         <div className="spacer" />
         {peers.length > 0 && (
           <div className="avatars" aria-label={`${plural(peers.length, 'other person').replace('persons', 'people')} on this board`}>

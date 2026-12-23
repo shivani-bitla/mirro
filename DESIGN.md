@@ -58,6 +58,14 @@ Numbers that change in place, such as the zoom level, use equal-width digits so 
 - **The toolbar floats and the side panel closes**, so the board can use nearly the whole window.
 - **Board cards show the real board.** The preview uses the same drawing code as the canvas and only loads when the card scrolls into view.
 - **The boards and account pages have a background picture; the board doesn't.** The picture is sticky notes in paler versions of the board's colours, kept to the bottom edge. Text you need to read sits on white cards or on the plain blue above the notes. It is one 4 KB SVG (`apps/web/src/assets/background.svg`), so it stays sharp on any screen. Behind a real board it would get mixed up with people's own notes.
+- **A share link is written as a sentence**, not as a row of settings: "Can view until Wed, 30 Dec, 11:40 am. Maya Rao joined, and loses access when it ends." It answers what the link allows, until when, who used it and what happens to them, in the order people ask. The address itself says nothing useful, so there is only a button to copy it.
+- **Guests get the same facts at each step.** Before signing in they see who invited them, to which board and on which terms. On the board, the same terms are behind the role label at the top, which shows the time left and turns amber in the last hour. After the end, the page says what happened and who to ask. A dead link says so at once, before anyone makes an account for nothing.
+- **Changing when a link ends opens a small dialog** instead of a dropdown in the row, because a dropdown applies its value at once, and one press of an arrow key could cut people off.
+
+  ![The share dialog before and after](docs/screens/share-owner.png)
+
+  ![What a guest sees at each step, before and after](docs/screens/share-guest.png)
+
 - **Dialogs are the browser's own `<dialog>` element**, restyled. The browser handles focus, Escape and the background, and canvas shortcuts are off while one is open, so pressing Delete in a text box can't delete part of the board.
 - **A board opens fitted to the screen** the first time, and where you left it after that.
 - **Note shadows are three faint rectangles**, not a real blur, because a blur is slow when 2,000 notes are on screen. Below 22% zoom, notes drop the shadow and show text as grey bars.

@@ -8,7 +8,7 @@ let emit = () => {};
 let nextId = 1;
 const ask = (dialog) => new Promise((resolve) => emit({ type: 'dialog', dialog: { ...dialog, id: nextId++, resolve } }));
 
-/** Ask for one line of text. Resolves to the string, or null if cancelled. */
+/** Ask for one line of text, or another kind of input (`input` is its props). Resolves to the string, or null if cancelled. */
 export const askText = (opts) => ask({ kind: 'text', ...opts });
 /** Ask a yes/no question. Resolves to true or false. */
 export const askConfirm = (opts) => ask({ kind: 'confirm', ...opts });
@@ -48,7 +48,7 @@ function AskDialog({ d, done }) {
         {d.body && <p className="muted">{d.body}</p>}
         {d.kind === 'text' && (
           <label className="field">{d.label}
-            <input value={value} onChange={(e) => setValue(e.target.value)} onFocus={(e) => e.target.select()} autoFocus maxLength={120} />
+            <input value={value} onChange={(e) => setValue(e.target.value)} onFocus={(e) => e.target.select()} autoFocus maxLength={120} {...d.input} />
           </label>
         )}
         <div className="modal-actions">
