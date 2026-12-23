@@ -78,7 +78,7 @@ export async function processJob(pool, job, log = console) {
   } else {
     throw new Error(`unknown job kind ${job.kind}`);
   }
-  const message = result.fallback ? 'Done. Claude was unavailable, so this used the built-in rules' : 'Done';
+  const message = result.fallback ? `Done. ${AI.PROVIDER} was unavailable, so this used the built-in rules` : 'Done';
   await pool.query("UPDATE ai_jobs SET status = 'done', progress = 100, message = $3, result = $2, updated_at = now() WHERE id = $1", [job.id, JSON.stringify(result), message]);
   log.info?.(`[worker] ${job.kind} ${job.id} done`);
   return result;
@@ -125,7 +125,8 @@ export async function startWorker({ log = console } = {}) {
   listener.on('notification', () => pump());
   const poll = setInterval(pump, 2000);
   pump();
-  log.info?.(`[worker] ready (model: ${AI.aiEnabled() ? process.env.AI_MODEL || 'claude-opus-5-5' : 'heuristic fallback, no ANTHROPIC_API_KEY'})`);
+  const { model, keyName, hasKey } = AI.provider();
+  log.info?.(`[worker] ready (model: ${AI.aiEnabled() ? model : `built-in rules, ${hasKey ? 'AI_DISABLE is set' : `no ${keyName}`}`})`);
   return {
     close: async () => { stopped = true; clearInterval(poll); listener.release(); await pool.end(); },
   };

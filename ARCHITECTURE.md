@@ -18,7 +18,7 @@
                  │  LISTEN/NOTIFY     │ comments, notifications, ai_jobs                │
           ┌──────┴───────┐            └────────────────────────────────────────────────┘
           │    worker    │──internal HTTP──▶ sync (applies AI results as one tracked edit)
-          │ Claude API   │
+          │ Kimi / Claude│
           └──────────────┘
 ```
 
@@ -27,7 +27,7 @@
 | web | `apps/web` | React chrome + an imperative Canvas 2D renderer (`board/controller.js`, `board/render.js`). Holds a Yjs replica of the board, synced over `y-websocket`, cached in IndexedDB. |
 | api | `apps/api` | Express. Email/password auth (bcrypt + JWT), workspaces, boards, roles, share links, comments/mentions/notifications, version history, AI job queueing, the public object REST contract and the eval hooks. Serves the built web app and proxies `/sync` WebSockets so everything is one origin. |
 | sync | `apps/sync` | Holds live `Y.Doc`s in memory, speaks the y-websocket protocol, enforces read-only roles on the socket, persists updates, compacts snapshots, fans out over Redis, and exposes an internal HTTP API so REST and AI edits go through the same CRDT. |
-| worker | `apps/worker` | Claims `ai_jobs` with `FOR UPDATE SKIP LOCKED`, calls Claude (structured JSON output) or a deterministic fallback, lays the result out and applies it through sync. |
+| worker | `apps/worker` | Claims `ai_jobs` with `FOR UPDATE SKIP LOCKED`, calls Kimi or Claude (structured JSON output) or a deterministic fallback, lays the result out and applies it through sync. |
 | shared | `packages/shared` | The document model, tracked/undoable server actions, role logic and layout code, used by all of the above (and unit-tested on its own). |
 
 ## Document model
@@ -73,7 +73,7 @@ This keeps loads to one snapshot plus a short tail, which is why a 2,000-object 
 ## How the AI edit stays undoable for everyone
 
 1. `POST /api/boards/:id/ai/{cluster|diagram|summary|critique}` inserts an `ai_jobs` row and `NOTIFY`s the worker. The client polls the job for status and progress.
-2. The worker reads the board, calls Claude with a JSON schema (`apps/worker/src/ai.js`), turns the answer into a change set with the pure layout functions in `packages/shared/src/layout.js`, and sends it to sync.
+2. The worker reads the board, calls the model with a JSON schema (`apps/worker/src/ai.js`; Kimi and Claude share one Messages API client), turns the answer into a change set with the pure layout functions in `packages/shared/src/layout.js`, and sends it to sync.
 3. Sync applies it with `applyTrackedChange` as **one Yjs transaction**, and records in the shared `actions` map: the ids it created, the full contents of anything it deleted, and the `before`/`after` of every field it changed. Because that record is part of the document, every replica has it, so the undo information is synced too.
 4. Undo is `revertAction`: delete what was created, recreate what was deleted, and put back each field **only if it still holds the AI's value**. If a person moved a note after clustering, their move is kept. The revert is itself an ordinary CRDT edit, so it syncs to everyone.
    - In the AI panel, any editor can click "Undo for everyone" on any AI action.
