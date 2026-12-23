@@ -25,7 +25,7 @@
 | Service | Code | Responsibility |
 |---|---|---|
 | web | `apps/web` | React chrome + an imperative Canvas 2D renderer (`board/controller.js`, `board/render.js`). Holds a Yjs replica of the board, synced over `y-websocket`, cached in IndexedDB. |
-| api | `apps/api` | Express. Email/password auth (bcrypt + JWT), workspaces, boards, roles, share links, comments/mentions/notifications, version history, AI job queueing, the public object REST contract and the eval hooks. Serves the built web app and proxies `/sync` WebSockets so everything is one origin. |
+| api | `apps/api` | Express. Sign-in (Better Auth, then a Mirro JWT), workspaces, boards, roles, share links, comments/mentions/notifications, version history, AI job queueing, the public object REST contract and the eval hooks. Serves the built web app and proxies `/sync` WebSockets so everything is one origin. |
 | sync | `apps/sync` | Holds live `Y.Doc`s in memory, speaks the y-websocket protocol, enforces read-only roles on the socket, persists updates, compacts snapshots, fans out over Redis, and exposes an internal HTTP API so REST and AI edits go through the same CRDT. |
 | worker | `apps/worker` | Claims `ai_jobs` with `FOR UPDATE SKIP LOCKED`, calls Claude (structured JSON output) or a deterministic fallback, lays the result out and applies it through sync. |
 | shared | `packages/shared` | The document model, tracked/undoable server actions, role logic and layout code, used by all of the above (and unit-tested on its own). |
@@ -126,7 +126,7 @@ The web client can also be hosted apart from the api, on Vercel (`vercel.mjs`). 
 
 ## Security notes
 
-- Passwords hashed with bcrypt; JWT secret and internal service token come from env.
+- Passwords hashed with scrypt by Better Auth; JWT secret and internal service token come from env.
 - The sync internal API requires `x-internal-token` and should only be reachable on the private network.
 - Object fields are whitelisted and type-checked (`sanitizeFields`). Board text sent to the model is wrapped as data, and structured outputs constrain the response shape.
 - Eval hooks are off unless `EVAL_HOOKS=1`.
