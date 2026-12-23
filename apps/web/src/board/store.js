@@ -6,7 +6,7 @@ import { IndexeddbPersistence } from 'y-indexeddb';
 import {
   objectToJSON, createObject, updateObject, deleteObjects, newId, revertAction, getActionsMap, listActions,
 } from '@mirro/shared';
-import { syncUrl, deviceId } from '../api.js';
+import { api, syncUrl, deviceId } from '../api.js';
 
 export const LOCAL = 'local-user'; // origin of this browser's own edits (the only ones it can undo)
 
@@ -62,6 +62,9 @@ export class BoardStore {
     });
     this.provider.on('connection-close', (ev) => {
       if (ev?.code === 4001) this.emit('permissions-changed');
+      // a refused socket looks the same as a lost network, so every fifth failure in a row ask the api
+      const { wsconnected, wsUnsuccessfulReconnects: failed } = this.provider;
+      if (!wsconnected && failed % 5 === 4) this.checkAccess();
     });
     this.onOffline = () => { this.status = 'offline'; this.emit('status'); };
     window.addEventListener('offline', this.onOffline);
@@ -107,6 +110,15 @@ export class BoardStore {
       });
       this.emit('actions');
     });
+  }
+
+  /** Without this, a tab whose access or sign-in ended while it was away would try to connect forever. */
+  async checkAccess() {
+    try {
+      await api(`/boards/${this.boardId}`);
+    } catch (e) {
+      if ([401, 403, 404].includes(e.status)) this.emit('permissions-changed');
+    }
   }
 
   on(fn) {

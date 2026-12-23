@@ -6,7 +6,6 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { WebSocketServer } from 'ws';
-import pg from 'pg';
 import Redis from 'ioredis';
 import jwt from 'jsonwebtoken';
 import * as Y from 'yjs';
@@ -14,7 +13,7 @@ import {
   resolveRole, canEdit, listObjects, getObject, createObject, updateObject, deleteObjects,
   applyTrackedChange, revertAction, diffToTarget, listActions, sanitizeFields, OBJECT_TYPES,
 } from '@mirro/shared';
-import { migrate, poolConfig } from '@mirro/shared/node';
+import { migrate, openPool } from '@mirro/shared/node';
 import { Persistence } from './persistence.js';
 import { RoomManager } from './rooms.js';
 import { DeviceTracker } from './devices.js';
@@ -46,7 +45,7 @@ async function closeEndedLinks(pool, rooms) {
 
 export async function startSync({ port = PORT, log = console } = {}) {
   const instanceId = process.env.INSTANCE_ID || `sync-${crypto.randomBytes(3).toString('hex')}`;
-  const pool = new pg.Pool(poolConfig());
+  const pool = openPool();
   if (process.env.SKIP_MIGRATE !== '1') await migrate(pool);
   let redisPub = null, redisSub = null;
   if (process.env.REDIS_URL) {
@@ -90,7 +89,7 @@ export async function startSync({ port = PORT, log = console } = {}) {
       const room = await rooms.get(boardId);
       accept((ws) => room.addConn(ws, { user: { id: payload.sub, name: payload.name }, role, readOnly: !canEdit(role), deviceId: url.searchParams.get('device') }));
     } catch (e) {
-      const code = e.code || 500;
+      const code = http.STATUS_CODES[e.code] ? e.code : 500; // a database error has its own kind of code
       socket.write(`HTTP/1.1 ${code} ${http.STATUS_CODES[code]}\r\nConnection: close\r\n\r\n`);
       socket.destroy();
     }

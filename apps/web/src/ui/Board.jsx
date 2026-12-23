@@ -52,7 +52,7 @@ export default function Board({ boardId, user, onLogout }) {
   }, [boardId]);
 
   useEffect(() => {
-    if (!meta) return;
+    if (!meta || error) return; // once the board can't be opened, stop connecting to it
     const s = new BoardStore({ boardId, token: auth.token, user, role: meta.role });
     setStore(s);
     const off = s.on((type) => {
@@ -64,7 +64,7 @@ export default function Board({ boardId, user, onLogout }) {
     s.awareness.on('change', onAw);
     const stopWatching = reloadWhenStale(() => s.synced && s.status === 'connected');
     return () => { stopWatching(); off(); s.awareness.off('change', onAw); s.destroy(); setStore(null); };
-  }, [meta?.role, boardId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [meta?.role, boardId, error]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!store) return;
