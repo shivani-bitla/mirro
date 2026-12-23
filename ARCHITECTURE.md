@@ -96,7 +96,7 @@ Per-user undo in general is `Y.UndoManager` with `trackedOrigins = {LOCAL}`: it 
 
 ## How a notification arrives at once
 
-1. `addComment` in the api saves the comment and one `notifications` row for each person mentioned or replied to.
+1. `addComment` in the api saves the comment and one `notifications` row for each person mentioned or replied to. It leaves out anyone who can't open the board any more.
 2. It then calls `/internal/notify` with their user ids on **every** sync instance, because their browsers may be connected to any of them. The worker does the same when a critique finishes, and so does marking as read, which clears the badge on a person's other devices.
 3. While someone is signed in, their page keeps a second WebSocket open, `/sync/me/notifications`. Sync holds these by user id (`apps/sync/src/bells.js`) and sends the word `changed` to the right ones.
 4. The browser fetches `GET /api/notifications` and redraws the bell. An open comments panel reloads too, so the comment is there when the notification is clicked.

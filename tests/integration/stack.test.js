@@ -313,6 +313,37 @@ d('Mirro stack', () => {
     expect(n2.notifications.some((x) => x.kind === 'reply')).toBe(true);
   });
 
+  it('replies stop notifying people who can no longer open the board', async () => {
+    const t = (await http('POST', '/api/eval/session')).body;
+    const B = `/api/boards/${t.board_id}`;
+    const W = `/api/workspaces/${(await http('GET', B, t.owner_token)).body.board.workspace_id}`;
+    const join = async (name) => (await http('POST', '/api/auth/register', null, { email: `${name}-${Date.now()}@mirro.test`, name, password: 'password123' })).body;
+    const [byWorkspace, byLink] = await Promise.all([join('inworkspace'), join('bylink')]);
+    await http('POST', `${W}/members`, t.owner_token, { email: byWorkspace.user.email, role: 'commenter' });
+    const link = (await http('POST', `${B}/share-links`, t.owner_token, { role: 'commenter' })).body.token;
+    await http('POST', `/api/share/${link}/join`, byLink.token);
+
+    const people = { invited: t.commenter_token, workspace: byWorkspace.token, link: byLink.token, stays: t.editor_token };
+    const root = (await http('POST', `${B}/comments`, t.owner_token, { body: 'thoughts?' })).body.comment.id;
+    for (const token of Object.values(people)) expect((await http('POST', `${B}/comments`, token, { parent_id: root, body: 'mine' })).status).toBe(201);
+    const whoHears = async (body) => {
+      await http('POST', `${B}/comments`, t.owner_token, { parent_id: root, body });
+      const heard = [];
+      for (const [who, token] of Object.entries(people)) {
+        const { notifications } = (await http('GET', '/api/notifications', token)).body;
+        if (notifications.some((n) => n.body.endsWith(body))) heard.push(who);
+      }
+      return heard;
+    };
+    expect(await whoHears('before')).toEqual(['invited', 'workspace', 'link', 'stays']);
+
+    const invited = (await http('GET', `${B}/members`, t.owner_token)).body.members.find((m) => m.role === 'commenter' && m.source === 'board' && !m.via_link);
+    await http('DELETE', `${B}/members/${invited.id}`, t.owner_token);
+    await http('DELETE', `${W}/members/${byWorkspace.user.id}`, t.owner_token);
+    await http('DELETE', `${B}/share-links/${link}`, t.owner_token);
+    expect(await whoHears('after')).toEqual(['stays']);
+  });
+
   it('rings the bell of the notified person only, on whichever sync instance they are connected to', async () => {
     const B = `/api/boards/${s.board_id}`;
     const open = (port, token) => new Promise((resolve, reject) => {
