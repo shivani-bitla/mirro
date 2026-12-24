@@ -191,19 +191,19 @@ export async function addComment(pool, { boardId, objectId, parentId, author, bo
   const handles = [...new Set([...body.matchAll(/@([a-z0-9_]{1,30})/gi)].map((m) => m[1].toLowerCase()))];
   const notified = new Set([author.id]);
   const notes = [];
+  // only people who can open the board now, so nobody hears from one they were removed from
+  const canOpen = `(
+    EXISTS (SELECT 1 FROM board_access bm WHERE bm.board_id = $1 AND bm.user_id = u.id) OR
+    EXISTS (SELECT 1 FROM workspace_members wm JOIN boards b ON b.workspace_id = wm.workspace_id WHERE b.id = $1 AND wm.user_id = u.id))`;
   if (handles.length) {
-    // only people who can see the board get notified
-    const { rows } = await pool.query(
-      `SELECT DISTINCT u.id FROM users u WHERE lower(u.handle) = ANY($2) AND (
-         EXISTS (SELECT 1 FROM board_access bm WHERE bm.board_id = $1 AND bm.user_id = u.id) OR
-         EXISTS (SELECT 1 FROM workspace_members wm JOIN boards b ON b.workspace_id = wm.workspace_id WHERE b.id = $1 AND wm.user_id = u.id))`,
-      [boardId, handles]);
+    const { rows } = await pool.query(`SELECT u.id FROM users u WHERE lower(u.handle) = ANY($2) AND ${canOpen}`, [boardId, handles]);
     for (const u of rows) if (!notified.has(u.id)) { notified.add(u.id); notes.push([u.id, 'mention']); }
   }
   const root = parentId || null;
   if (root) {
-    const { rows } = await pool.query('SELECT DISTINCT author_id FROM comments WHERE (id = $1 OR parent_id = $1) AND author_id IS NOT NULL', [root]);
-    for (const u of rows) if (!notified.has(u.author_id)) { notified.add(u.author_id); notes.push([u.author_id, 'reply']); }
+    const { rows } = await pool.query(
+      `SELECT u.id FROM users u WHERE u.id IN (SELECT author_id FROM comments WHERE id = $2 OR parent_id = $2) AND ${canOpen}`, [boardId, root]);
+    for (const u of rows) if (!notified.has(u.id)) { notified.add(u.id); notes.push([u.id, 'reply']); }
   }
   for (const [uid, kind] of notes) {
     const text = kind === 'mention' ? `${author.name} mentioned you: ${body.slice(0, 140)}` : `${author.name} replied: ${body.slice(0, 140)}`;

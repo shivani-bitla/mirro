@@ -5,7 +5,7 @@ An infinite, multiplayer whiteboard for retros, brainstorms and system design se
 - **Realtime and offline**: Yjs CRDT over WebSockets, live cursors and selections, IndexedDB offline cache, reconnect and merge.
 - **Canvas**: infinite pan and zoom; sticky notes, rectangles, ellipses, text, connectors and frames; select, multi-select, move, resize, copy/paste, z-order, colours; per-user undo and redo.
 - **Sign-in**: email and password, Google, GitHub, Facebook and Microsoft via Better Auth, with several accounts linkable to one user.
-- **Workspaces and roles**: owner, editor, commenter and viewer, enforced on the server (HTTP and WebSocket); invites, and share links that always expire and can be revoked, ending the access of people who joined through them. Owners can't lower their own role; they hand ownership to someone else.
+- **Workspaces and roles**: owner, editor, commenter and viewer, enforced on the server (HTTP and WebSocket); a role set on a single board counts there instead of the workspace role; invites, and share links that always expire and can be revoked, ending the access of people who joined through them. Owners can't lower their own role; they hand ownership to someone else. There can be up to 3; they choose whether editors can create boards, and one of them, the admin owner, can delete the workspace.
 - **Persistence and history**: snapshot plus incremental-update storage with compaction, autosaved and named versions, restore (itself undoable).
 - **Comments**: threads on objects or the board, @mentions, reply and mention notifications that arrive at once, resolve and reopen. Everyone on the board sees them at once.
 - **AI facilitator**: cluster, text to diagram, summary with action items, design critique. Runs asynchronously with progress; results land as one CRDT edit that everyone sees and anyone with edit rights can undo.
@@ -63,7 +63,7 @@ To open a board in a browser as one of those users: `https://<host>/#/b/<board_i
 ## Other API endpoints
 
 Auth: Better Auth is mounted at `/api/ba/*` (sign-up/sign-in/email, sign-in/social, link-social, list-accounts, unlink-account, sign-out). `GET /api/auth/token` exchanges its session cookie for a Mirro bearer token; `GET /api/auth/providers` lists enabled providers; `POST /api/auth/register` and `POST /api/auth/login` are JSON shortcuts that return a token directly; `GET /api/auth/me`.
-Workspaces: `GET/POST /api/workspaces`, `GET/POST /api/workspaces/:id/members`, `DELETE /api/workspaces/:id/members/:userId`, `POST /api/workspaces/:id/handover` (`{user_id}` becomes owner, you become editor), `GET /api/workspaces/:id/boards`.
+Workspaces: `GET/POST /api/workspaces`, `PATCH /api/workspaces/:id` (`{editors_can_create}`: whether editors can create boards), `DELETE /api/workspaces/:id` (with its boards; admin owner only), `GET/POST /api/workspaces/:id/members`, `DELETE /api/workspaces/:id/members/:userId`, `POST /api/workspaces/:id/handover` (`{user_id}` becomes owner, you become editor), `GET /api/workspaces/:id/boards`.
 Boards: `POST /api/boards`, `GET/PATCH/DELETE /api/boards/:id`, `GET/POST /api/boards/:id/members`, `DELETE /api/boards/:id/members/:userId`, `POST /api/boards/:id/handover`, `GET /api/boards/:id/devices` (which devices have the board, and which still need updates; owner only), `GET/POST /api/boards/:id/share-links` (`{role, expires_in_days}`, 1 to 365, 7 if left out), `PATCH/DELETE /api/boards/:id/share-links/:token`, `POST /api/share/:token/join`.
 Comments: `GET/POST /api/boards/:id/comments`, `PATCH/DELETE /api/boards/:id/comments/:cid`; `GET /api/notifications`, `POST /api/notifications/read`.
 History: `GET/POST /api/boards/:id/versions`, `GET /api/boards/:id/versions/:vid/objects`, `POST /api/boards/:id/versions/:vid/restore`.
@@ -84,13 +84,16 @@ node tests/load/eval-load.js 1000 50   # 1,000 concurrent REST writes from sever
 | `tests/e2e/update.spec.mjs` | A tab left open across a deploy, whose old code can no longer connect, loads the new version by itself and sends the edits made while it was stuck. |
 | `tests/e2e/signup-queue.spec.mjs`, `tests/unit/signUpQueue.test.js` | A crowd signing up from one network: 30 go straight in, the rest see their place in line and are let in one after another, in order. |
 | `tests/unit/crdt.test.js` | Field-level merges, same-field convergence, character-level text merge, offline creates, delete vs. edit, AI apply/revert (including keeping later human edits), restore as an undoable forward diff. |
+| `tests/unit/roles.test.js` | Which role counts on a board, for every mix of workspace role, board role and share link. |
 | `tests/unit/devices.test.js` | What a device is missing: nothing, only the latest changes, or a deletion. |
 | `tests/integration/stack.test.js` | Real Postgres and Redis with **two sync instances**: role matrix, 120 concurrent REST writes visible on both instances, read-only sockets can't write, snapshot compaction and reload, version restore and undo, mentions and reply notifications, async AI jobs, share links and their expiry, ownership handover, removing someone from a workspace, device tracking (offline, stalled, returning and removed devices). |
 | `tests/integration/outage.test.js` | Postgres going away: services wait for it at start, stay up when it drops, and save the edits made meanwhile. |
 | `tests/e2e/open-board.spec.mjs` | A board link connects while the sign-in is still being checked, uses that one connection, stops trying when the board can't be opened, and recovers when the server comes back. |
 | `tests/e2e/editing.spec.mjs` | A drag that pauses halfway is still one undo, and a PDF of a whole board stays small. |
 | `tests/e2e/loops.spec.mjs` | An open tab stays quiet: the AI panel asks for its jobs every few seconds, and a tab whose access ended stops trying to connect. |
-| `tests/e2e/ownership.spec.mjs` | Handing over a board and a workspace, and removing someone, with the other person's open board following at once. |
+| `tests/e2e/workspace-settings.spec.mjs` | An owner stopping editors from creating boards, then deleting the workspace after typing its name. |
+| `tests/e2e/board-role.spec.mjs` | An owner making a workspace editor a viewer on one board in the Share dialog, and back, with that person's open board following. |
+| `tests/e2e/ownership.spec.mjs` | Handing over a board and a workspace, and removing someone, with the other person's open board following at once. The limit of 3 owners, and what the others can't do to the admin owner. |
 | `tests/e2e/realtime.spec.mjs` | Six real browsers plus 40 REST writers editing one board with no lost edits, concurrent moves and patches, offline edits merging on reconnect, a viewer forging raw CRDT updates, Ctrl+Z on an AI result propagating to other browsers, notifications jumping to their comment, and a 2,000-object board loading in under 2 s with smooth frames. |
 | `tests/e2e/voice.spec.mjs` | Voice typing with a simulated speech service: new notes and shapes, text inside objects, comments, the AI prompt and dialogs, one microphone at a time, undo by sentence, and what happens when it is refused, silent or missing. |
 

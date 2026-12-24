@@ -2,6 +2,9 @@
 export const ROLES = ['viewer', 'commenter', 'editor', 'owner'];
 export const ROLE_RANK = { viewer: 1, commenter: 2, editor: 3, owner: 4 };
 
+/** How many owners a workspace can have, and how many can be set on one board. */
+export const MAX_OWNERS = 3;
+
 export function roleAtLeast(role, needed) {
   return (ROLE_RANK[role] || 0) >= ROLE_RANK[needed];
 }
@@ -13,22 +16,27 @@ export function maxRole(a, b) {
 export const canEdit = (role) => roleAtLeast(role, 'editor');
 export const canComment = (role) => roleAtLeast(role, 'commenter');
 
-// SQL used by api and sync to resolve a user's effective role on a board:
-// the strongest of their board access (their own role, or a share link that still works)
-// and their workspace membership.
+/**
+ * The role someone has on a board. A role set on the board itself counts, whether it is
+ * weaker or stronger than their workspace role. A share link (viaLink) can only add to the
+ * workspace role. Workspace owners own every board in the workspace.
+ */
+export function roleOnBoard({ workspaceRole, boardRole, viaLink }) {
+  if (workspaceRole === 'owner' || !boardRole) return workspaceRole || null;
+  return viaLink ? maxRole(boardRole, workspaceRole) : boardRole;
+}
+
+// SQL used by api and sync to look up what roleOnBoard needs. No row: the board doesn't exist.
 export const RESOLVE_ROLE_SQL = `
-  SELECT
-    (SELECT role FROM board_access WHERE board_id = $1 AND user_id = $2) AS board_role,
-    (SELECT wm.role FROM workspace_members wm JOIN boards b ON b.workspace_id = wm.workspace_id
-       WHERE b.id = $1 AND wm.user_id = $2) AS workspace_role,
-    (SELECT 1 FROM boards WHERE id = $1 AND deleted_at IS NULL) AS board_exists`;
+  SELECT a.role AS "boardRole", a.via_link AS "viaLink", wm.role AS "workspaceRole"
+  FROM boards b
+  LEFT JOIN board_access a ON a.board_id = b.id AND a.user_id = $2
+  LEFT JOIN workspace_members wm ON wm.workspace_id = b.workspace_id AND wm.user_id = $2
+  WHERE b.id = $1 AND b.deleted_at IS NULL`;
 
 export async function resolveRole(pool, boardId, userId) {
   const { rows } = await pool.query(RESOLVE_ROLE_SQL, [boardId, userId]);
-  const r = rows[0];
-  if (!r || !r.board_exists) return null;
-  const role = maxRole(r.board_role, r.workspace_role);
-  return ROLE_RANK[role] ? role : null;
+  return rows[0] ? roleOnBoard(rows[0]) : null;
 }
 
 /**

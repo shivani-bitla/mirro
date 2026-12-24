@@ -98,7 +98,7 @@ Per-user undo in general is `Y.UndoManager` with `trackedOrigins = {LOCAL}`: it 
 
 ## How notifications and comments arrive at once
 
-1. `addComment` in the api saves the comment and one `notifications` row for each person mentioned or replied to.
+1. `addComment` in the api saves the comment and one `notifications` row for each person mentioned or replied to. It leaves out anyone who can't open the board any more.
 2. It then calls `/internal/notify` with their user ids on **every** sync instance, because their browsers may be connected to any of them. The worker does the same when a critique finishes, and so does marking as read, which clears the badge on a person's other devices.
 3. While someone is signed in, their page keeps a second WebSocket open, `/sync/me/notifications`. Sync holds these by user id (`apps/sync/src/bells.js`) and sends the word `changed` to the right ones.
 4. The browser fetches `GET /api/notifications` and redraws the bell.
@@ -119,12 +119,19 @@ This needed no faster store. Saving a notification through the api and reading i
 
 ## Permissions
 
-Roles: `owner > editor > commenter > viewer`. A user's role on a board is the stronger of their board membership and their workspace membership (`resolveRole`).
+Roles: `owner > editor > commenter > viewer`. One function decides someone's role on a board (`roleOnBoard` in `packages/shared/src/roles.js`), and both the api and sync use it:
+
+1. A workspace owner is an owner of every board in it. A board can't shut them out, so there is always someone who can manage it.
+2. Otherwise a role set on the board counts, weaker or stronger than the workspace role. So an editor in the workspace can be a viewer on one board. Opening a share link doesn't change it.
+3. Otherwise it is the stronger of the workspace role and the share links they joined through that still work.
 
 - **HTTP**: every board route declares the minimum role (`requireBoardRole`). Non-members get 404 rather than 403, so board ids can't be probed.
 - **WebSocket**: the sync server checks the JWT and role on upgrade. For viewers and commenters it drops every sync message except step 1 (a read request), so a modified client still can't write (tested by sending raw Yjs updates from a viewer browser). Changing someone's board or workspace role, or removing them, closes their sockets on every sync instance (`/internal/kick`); they reconnect with the new rights, or are refused.
-- **Ownership** is handed over, never dropped: the api refuses an owner who lowers their own role, on a board or a workspace. `POST .../handover` makes another member owner and the caller an editor in one SQL statement, so it can't stop halfway with nobody in charge. Someone who owns the workspace keeps the owner role on its boards after handing one over, because the stronger role counts.
+- **Ownership** is handed over, never dropped: the api refuses an owner who lowers their own role, on a board or a workspace. `POST .../handover` makes another member owner and the caller an editor in one SQL statement, so it can't stop halfway with nobody in charge. Someone who owns the workspace keeps the owner role on its boards after handing one over.
 - **Removing someone from a workspace** also deletes their roles on its single boards, so nothing is left behind, and closes their sockets. An owner can't remove themselves.
+- **Workspace settings** are for owners. `editors_can_create` decides whether editors can create boards; it starts as yes, and `POST /api/boards` checks it.
+- **Up to 3 owners** (`MAX_OWNERS`) in a workspace, and up to 3 set on one board; workspace owners own every board on top of that. One of the workspace's owners is its admin owner (`workspaces.admin_id`), at first the person who created it. The others can't remove them or lower their role; they pass it on by handing over the workspace. Changes to owners lock the workspace or board row, so two at once can't get past the limit.
+- **Deleting a workspace** is only for the admin owner. It marks the workspace and its boards as deleted in one SQL statement, which ends all access to them, and closes the sockets of everyone who had a board open. The rows stay, so a mistake can still be undone in the database.
 - **Share links** carry a role (editor, commenter, viewer) and always expire: 7 days unless the owner picks 1 to 365. Links made before expiry existed have no date and work until the owner sets one or revokes them.
 - **Joining through a link** is recorded against the link (`share_link_members`), not copied into `board_members`. The `board_access` view combines the two and leaves out links that expired or were revoked, so access ends at that moment with nothing to clean up, and the person falls back to any role of their own. Revoking closes their sockets through the api; for expiry each sync instance checks its open boards every 2 seconds. Extending an expired link brings the people back. A role the owner gives someone directly replaces the link's and doesn't expire.
 
