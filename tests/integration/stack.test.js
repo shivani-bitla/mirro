@@ -203,6 +203,71 @@ d('Mirro stack', () => {
     }
   });
 
+  it('a role set on one board counts there instead of the workspace role, and a share link cannot raise it', async () => {
+    const t = (await http('POST', '/api/eval/session')).body;
+    const B = `/api/boards/${t.board_id}`;
+    const wid = (await http('GET', B, t.owner_token)).body.board.workspace_id;
+    const W = `/api/workspaces/${wid}`;
+    const other = (await http('POST', '/api/boards', t.owner_token, { workspace_id: wid, title: 'Other board' })).body.id;
+    const email = `ravi${Date.now()}@t.io`;
+    const { token, user } = (await http('POST', '/api/auth/register', null, { email, password: 'secret12', name: 'Ravi' })).body;
+    const set = (path, role) => http('POST', `${path}/members`, t.owner_token, { email, role });
+    const role = async (path = B) => (await http('GET', path, token)).body.role;
+    const listed = async () => {
+      const { role: r, source, workspace_role: w, via_link: l } = (await http('GET', `${B}/members`, t.owner_token)).body.members.find((m) => m.id === user.id);
+      return [r, source, w, l];
+    };
+    const write = async (path) => (await http('POST', `${path}/objects`, token, { type: 'sticky', text: 'hi' })).status;
+    await set(W, 'editor');
+    expect(await listed()).toEqual(['editor', 'workspace', 'editor', false]);
+
+    // weaker on this board, on an open board too, and nowhere else
+    const open = await connect(syncB.port, t.board_id, token);
+    const conn = () => [...(syncB.rooms.rooms.get(t.board_id)?.conns.values() || [])].find((c) => c.user.id === user.id);
+    expect(conn().readOnly).toBe(false);
+    expect((await set(B, 'viewer')).status).toBe(201);
+    await until(() => conn()?.readOnly === true);
+    expect(await listed()).toEqual(['viewer', 'board', 'editor', false]);
+    expect([await write(B), await write(`/api/boards/${other}`)]).toEqual([403, 201]);
+
+    // neither a link nor a change in the workspace moves it
+    const link = (await http('POST', `${B}/share-links`, t.owner_token, { role: 'editor' })).body.token;
+    expect((await http('POST', `/api/share/${link}/join`, token)).body.board_id).toBe(t.board_id);
+    expect((await http('GET', `${B}/share-links`, t.owner_token)).body.links[0].joined).toBe(0);
+    await set(W, 'commenter');
+    expect([await role(), await role(`/api/boards/${other}`)]).toEqual(['viewer', 'commenter']);
+
+    // stronger works as well, and without it the workspace role is back
+    await set(B, 'editor');
+    expect(await role()).toBe('editor');
+    await http('DELETE', `${B}/members/${user.id}`, t.owner_token);
+    await until(() => conn()?.role === 'commenter');
+    expect(await listed()).toEqual(['commenter', 'workspace', 'commenter', false]);
+
+    // with no role set on the board, a link adds to the workspace role until the owner decides
+    await http('POST', `/api/share/${link}/join`, token);
+    expect(await listed()).toEqual(['editor', 'board', 'commenter', true]);
+    await set(B, 'viewer');
+    await http('POST', `/api/share/${link}/join`, token);
+    expect(await listed()).toEqual(['viewer', 'board', 'commenter', false]);
+    open.p.destroy();
+  });
+
+  it('a board cannot limit someone who owns its workspace', async () => {
+    const t = (await http('POST', '/api/eval/session')).body;
+    const wid = (await http('GET', `/api/boards/${t.board_id}`, t.owner_token)).body.board.workspace_id;
+    const owner = (await http('GET', '/api/auth/me', t.owner_token)).body.user;
+    const email = `maker${Date.now()}@t.io`;
+    const { token } = (await http('POST', '/api/auth/register', null, { email, password: 'secret12', name: 'Maker' })).body;
+    await http('POST', `/api/workspaces/${wid}/members`, t.owner_token, { email, role: 'editor' });
+    const made = `/api/boards/${(await http('POST', '/api/boards', token, { workspace_id: wid, title: 'Made by an editor' })).body.id}`;
+    for (const role of ['editor', 'commenter', 'viewer']) {
+      const r = await http('POST', `${made}/members`, token, { user_id: owner.id, role });
+      expect([r.status, r.body.error]).toEqual([400, 'workspace_owner']);
+    }
+    expect((await http('GET', made, t.owner_token)).body.role).toBe('owner');
+  });
+
   it('owners hand over instead of lowering their own role, on boards and workspaces', async () => {
     const t = (await http('POST', '/api/eval/session')).body;
     const B = `/api/boards/${t.board_id}`;
@@ -590,8 +655,8 @@ d('Mirro stack', () => {
     const B = `/api/boards/${t.board_id}`;
     const L = `${B}/share-links`;
     const person = async (name) => {
-      const { token } = (await http('POST', '/api/auth/register', null, { email: `${name}${Date.now()}@t.io`, password: 'secret12', name })).body;
-      return { token, id: (await http('GET', '/api/auth/me', token)).body.user.id };
+      const { token, user } = (await http('POST', '/api/auth/register', null, { email: `${name}${Date.now()}@t.io`, password: 'secret12', name })).body;
+      return { token, id: user.id, email: user.email };
     };
     const [ana, ben, cat, dan] = await Promise.all(['ana', 'ben', 'cat', 'dan'].map(person));
     const makeLink = async (role) => (await http('POST', L, t.owner_token, { role })).body.token;
@@ -603,7 +668,9 @@ d('Mirro stack', () => {
     const expire = (link) => pool.query("UPDATE share_links SET expires_at = now() - interval '1 second' WHERE token = $1", [link]);
     try {
       const [edit, comment] = [await makeLink('editor'), await makeLink('commenter')];
-      await setRole(ben, 'viewer');
+      // Ben is a viewer in the workspace, so the link lifts Ben on this board only while it works
+      const W = `/api/workspaces/${(await http('GET', B, t.owner_token)).body.board.workspace_id}`;
+      await http('POST', `${W}/members`, t.owner_token, { email: ben.email, role: 'viewer' });
       for (const who of [ana, ben, cat, dan]) await join(edit, who);
       await join(comment, cat);
       await join(edit, { token: t.owner_token }); // the owner trying their own link has not joined through it

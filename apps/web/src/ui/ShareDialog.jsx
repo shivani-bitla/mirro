@@ -7,6 +7,9 @@ import { Modal, askConfirm, toast } from './overlays.jsx';
 const LINK_ROLES = ['editor', 'commenter', 'viewer'];
 const LINK_DAYS = [1, 7, 30, 90];
 
+// workspace owners own every board in it, so there is nothing to set for them
+const canSetRole = (m) => (m.workspace_role ? m.workspace_role !== 'owner' : m.source === 'board');
+
 export default function ShareDialog({ boardId, me, onClose }) {
   const [members, setMembers] = useState([]);
   const [links, setLinks] = useState([]);
@@ -91,14 +94,14 @@ export default function ShareDialog({ boardId, me, onClose }) {
         {members.map((m) => (
           <li key={m.id}>
             <Avatar id={m.id} name={m.name} size={34} />
-            <span className="who"><b>{m.name}{m.id === me.id ? ' (you)' : ''}</b><span className="muted small">{m.email || `@${m.handle}`}{m.source === 'workspace' ? ' · from the workspace' : ''}</span>
+            <span className="who"><b>{m.name}{m.id === me.id ? ' (you)' : ''}</b><span className="muted small">{m.email || `@${m.handle}`}{m.source === 'workspace' ? ' · from the workspace' : m.workspace_role ? ` · in the workspace: ${roleLabel(m.workspace_role).toLowerCase()}` : ''}</span>
               {m.via_link && <span className="muted small">By link{m.expires_at ? ` until ${shortDate(new Date(m.expires_at))}` : ''}</span>}
             </span>
-            {m.source === 'board' && m.id !== me.id
-              ? <RoleSelect className="quiet" value={m.role} onChange={(role) => setRole(m, role)} />
+            {canSetRole(m) && m.id !== me.id
+              ? <RoleSelect className="quiet" aria-label={`Role of ${m.name} on this board`} inherited={m.workspace_role} value={m.source === 'workspace' ? '' : m.role} onChange={(role) => (role ? setRole(m, role) : removeMember(m))} />
               : <span className="muted">{roleLabel(m.role)}</span>}
             {m.id !== me.id && <button type="button" className="link" aria-label={`Hand this board to ${m.name}`} onClick={() => handOver(m)}>Hand over</button>}
-            {m.source === 'board' && m.id !== me.id && <button type="button" className="link" onClick={() => removeMember(m)}>Remove</button>}
+            {m.source === 'board' && !m.workspace_role && m.id !== me.id && <button type="button" className="link" onClick={() => removeMember(m)}>Remove</button>}
           </li>
         ))}
       </ul>

@@ -1,6 +1,6 @@
 import express from 'express';
 import crypto from 'node:crypto';
-import { ROLES, resolveRole, roleAtLeast } from '@mirro/shared';
+import { ROLES, resolveRole, roleAtLeast, roleOnBoard } from '@mirro/shared';
 import { wrap, HttpError, id, requireBoardRole, sync, disconnectUser } from '../lib.js';
 import { createWorkspace } from './auth.js';
 
@@ -13,6 +13,13 @@ export async function createBoard(pool, { workspaceId, userId, title }) {
 
 async function workspaceRole(pool, wid, uid) {
   const { rows } = await pool.query('SELECT role FROM workspace_members WHERE workspace_id = $1 AND user_id = $2', [wid, uid]);
+  return rows[0]?.role || null;
+}
+
+/** Someone's role in the workspace a board belongs to. */
+async function boardWorkspaceRole(pool, boardId, uid) {
+  const { rows } = await pool.query(
+    'SELECT wm.role FROM workspace_members wm JOIN boards b ON b.workspace_id = wm.workspace_id WHERE b.id = $1 AND wm.user_id = $2', [boardId, uid]);
   return rows[0]?.role || null;
 }
 
@@ -160,18 +167,19 @@ export default function boardRoutes(pool) {
   // ---- board members ----
   r.get('/boards/:boardId/members', requireBoardRole(pool, 'viewer'), wrap(async (req, res) => {
     const { rows } = await pool.query(
-      `SELECT u.id, u.name, u.handle, u.email, m.role, m.source, m.via_link, m.expires_at FROM (
-         SELECT user_id, role, 'board' AS source, via_link, expires_at FROM board_access WHERE board_id = $1
-         UNION ALL
-         SELECT wm.user_id, wm.role, 'workspace', FALSE, NULL FROM workspace_members wm JOIN boards b ON b.workspace_id = wm.workspace_id WHERE b.id = $1
-       ) m JOIN users u ON u.id = m.user_id ORDER BY u.name, u.id, m.source`, [req.params.boardId]);
-    // collapse to strongest role per user (the workspace one if they are equal: a board can't lower it)
-    const byUser = new Map();
-    for (const row of rows) {
-      const prev = byUser.get(row.id);
-      if (!prev || roleAtLeast(row.role, prev.role)) byUser.set(row.id, row);
-    }
-    const members = [...byUser.values()].map((m) => ({ ...m, email: req.role === 'owner' ? m.email : undefined }));
+      `SELECT u.id, u.name, u.handle, u.email, wm.role AS workspace_role, a.role AS board_role, a.via_link, a.expires_at
+       FROM (SELECT * FROM board_access WHERE board_id = $1) a
+       FULL JOIN (SELECT m.user_id, m.role FROM workspace_members m JOIN boards b ON b.workspace_id = m.workspace_id WHERE b.id = $1) wm USING (user_id)
+       JOIN users u ON u.id = user_id ORDER BY u.name, u.id`, [req.params.boardId]);
+    const members = rows.map(({ board_role: boardRole, via_link: viaLink, expires_at: expiresAt, email, ...m }) => {
+      const role = roleOnBoard({ workspaceRole: m.workspace_role, boardRole, viaLink });
+      // where the role comes from: the workspace, or this board (set by an owner, or through a link that adds to it)
+      const fromBoard = m.workspace_role !== 'owner' && Boolean(boardRole) && !(viaLink && role === m.workspace_role);
+      return {
+        ...m, email: req.role === 'owner' ? email : undefined,
+        role, source: fromBoard ? 'board' : 'workspace', via_link: fromBoard && viaLink, expires_at: fromBoard ? expiresAt : null,
+      };
+    });
     res.json({ members });
   }));
 
@@ -181,10 +189,13 @@ export default function boardRoutes(pool) {
     const { rows } = await pool.query('SELECT id FROM users WHERE email = $1 OR id = $2', [(email || '').toLowerCase(), uid || '']);
     if (!rows[0]) throw new HttpError(404, 'user_not_found', 'No user with that email. Send them a share link instead.');
     refuseToLowerSelf(req, rows[0].id, role);
+    if (role !== 'owner' && (await boardWorkspaceRole(pool, req.params.boardId, rows[0].id)) === 'owner') {
+      throw new HttpError(400, 'workspace_owner', 'They own this workspace, so they are always an owner of its boards.');
+    }
     await pool.query(
       `INSERT INTO board_members (board_id, user_id, role) VALUES ($1,$2,$3)
        ON CONFLICT (board_id, user_id) DO UPDATE SET role = EXCLUDED.role`, [req.params.boardId, rows[0].id, role]);
-    // a role the owner gives replaces the one from a link, so it can be lower and outlives the link
+    // a role the owner gives replaces the one from a link, so it outlives the link
     await forgetLinks(pool, req.params.boardId, rows[0].id);
     // make open sockets reconnect with their new rights
     disconnectUser(rows[0].id);
@@ -207,6 +218,7 @@ export default function boardRoutes(pool) {
     res.json({ ok: true, role: await resolveRole(pool, boardId, req.user.id) });
   }));
 
+  // someone in the workspace falls back to their role there
   r.delete('/boards/:boardId/members/:userId', requireBoardRole(pool, 'owner'), wrap(async (req, res) => {
     if (req.params.userId === req.user.id) throw new HttpError(400, 'cannot_remove_self');
     await pool.query('DELETE FROM board_members WHERE board_id = $1 AND user_id = $2', [req.params.boardId, req.params.userId]);
@@ -271,13 +283,9 @@ export default function boardRoutes(pool) {
       if (await resolveRole(pool, bid, req.user.id)) return res.json({ board_id: bid });
       throw new HttpError(410, 'link_expired', 'This share link has expired. Ask the board owner for a new one.');
     }
-    // nothing to add for someone whose own role is already as strong
-    const { rows: own } = await pool.query(
-      `SELECT role FROM board_members WHERE board_id = $1 AND user_id = $2
-       UNION ALL
-       SELECT wm.role FROM workspace_members wm JOIN boards b ON b.workspace_id = wm.workspace_id WHERE b.id = $1 AND wm.user_id = $2`,
-      [bid, req.user.id]);
-    if (!own.some((m) => roleAtLeast(m.role, role))) {
+    // nothing to add for someone whose role an owner set on this board, or whose workspace role is already as strong
+    const { rowCount: set } = await pool.query('SELECT 1 FROM board_members WHERE board_id = $1 AND user_id = $2', [bid, req.user.id]);
+    if (!set && !roleAtLeast(await boardWorkspaceRole(pool, bid, req.user.id), role)) {
       await pool.query('INSERT INTO share_link_members (token, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [req.params.token, req.user.id]);
     }
     res.json({ board_id: bid });
