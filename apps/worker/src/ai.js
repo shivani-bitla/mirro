@@ -1,35 +1,16 @@
-// Model-backed implementations of the AI facilitator (Claude or Kimi). Each returns plain
-// data; turning that into board edits happens in index.js via @mirro/shared layout helpers.
+// Model-backed implementations of the AI facilitator. Each returns plain data; turning that
+// into board edits happens in index.js, with the layout code in @mirro/shared and diagram.js.
 import Anthropic from '@anthropic-ai/sdk';
 import * as H from './heuristics.js';
 
-/**
- * Which model to call. AI_MODEL picks the provider by its name; without it, a Kimi key
- * means Kimi. Kimi offers the same Messages API as Claude, so one SDK serves both. Its key
- * can come from platform.kimi.ai or from OpenRouter (sk-or-...), which resells Kimi.
- */
-export function provider(env = process.env) {
-  const kimiKey = env.KIMI_API_KEY?.trim();
-  const viaOpenRouter = kimiKey?.startsWith('sk-or-');
-  const kimiModel = viaOpenRouter ? 'moonshotai/kimi-k3.1-pro' : 'kimi-k3.1-pro';
-  const model = env.AI_MODEL || (kimiKey ? kimiModel : 'claude-opus-5-5');
-  if (!/kimi/i.test(model)) {
-    return { name: 'Claude', model, keyName: 'ANTHROPIC_API_KEY', hasKey: Boolean(env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN), client: { timeout: 90_000 } };
-  }
-  const baseURL = env.KIMI_BASE_URL || (viaOpenRouter ? 'https://openrouter.ai/api' : 'https://api.moonshot.ai/anthropic');
-  // apiKey: null keeps a Claude key in the environment from being sent to Kimi.
-  // Kimi always thinks before it answers, so it gets longer.
-  return { name: 'Kimi', model, keyName: 'KIMI_API_KEY', hasKey: Boolean(kimiKey), client: { baseURL, authToken: kimiKey, apiKey: null, timeout: 120_000 } };
-}
-
-const { name: PROVIDER, model: MODEL, client: CLIENT_OPTIONS } = provider();
-export { PROVIDER };
-export const aiEnabled = () => provider().hasKey && process.env.AI_DISABLE !== '1';
+export const MODEL = process.env.AI_MODEL || 'claude-haiku-5-5';
+export const hasKey = () => Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
+export const aiEnabled = () => hasKey() && process.env.AI_DISABLE !== '1';
 
 let client = null;
 function getClient() {
   // someone is watching a progress bar: one retry, not the SDK's 30 minutes
-  if (!client) client = new Anthropic({ ...CLIENT_OPTIONS, maxRetries: 1 });
+  if (!client) client = new Anthropic({ timeout: 90_000, maxRetries: 1 });
   return client;
 }
 
@@ -43,7 +24,7 @@ async function modelOrRules(kind, viaModel, viaRules) {
   try {
     return { ...await viaModel(), engine: MODEL };
   } catch (e) {
-    console.error(`[worker] ${PROVIDER} failed on ${kind}, using built-in rules:`, e.message);
+    console.error(`[worker] ${MODEL} failed on ${kind}, using built-in rules:`, e.message);
     return { ...viaRules(), engine: 'heuristic', fallback: true };
   }
 }
@@ -52,23 +33,19 @@ const obj = (properties) => ({ type: 'object', properties, required: Object.keys
 
 /** One structured-output call. Throws on refusal or unparsable output (modelOrRules falls back). */
 async function ask(system, user, schema) {
-  const request = {
+  const res = await getClient().beta.messages.create({
     model: MODEL,
     max_tokens: 16000,
+    betas: ['server-side-fallback-2026-07-01'],
+    fallbacks: 'default',
+    thinking: { type: 'adaptive' },
     output_config: { effort: 'low', format: { type: 'json_schema', schema } },
     system,
     messages: [{ role: 'user', content: user }],
-  };
-  const res = PROVIDER === 'Kimi'
-    // Kimi has no adaptive thinking or server-side fallbacks. The schema is repeated in the
-    // prompt because OpenRouter may pick a host that ignores output_config.format.
-    ? await getClient().messages.create({ ...request, system: `${system}\nReply with only a JSON object that matches this JSON Schema:\n${JSON.stringify(schema)}` })
-    : await getClient().beta.messages.create({ ...request, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default', thinking: { type: 'adaptive' } });
+  });
   if (res.stop_reason === 'refusal') throw new Error(`model declined: ${res.stop_details?.category || 'refusal'}`);
   if (res.stop_reason === 'max_tokens') throw new Error('model output truncated');
-  const text = res.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
-  // Kimi sometimes wraps its JSON in a Markdown code fence
-  return JSON.parse(text.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, ''));
+  return JSON.parse(res.content.filter((b) => b.type === 'text').map((b) => b.text).join(''));
 }
 
 // Note text is user content; it is passed as data inside tags, never as instructions.
