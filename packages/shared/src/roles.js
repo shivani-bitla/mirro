@@ -2,6 +2,9 @@
 export const ROLES = ['viewer', 'commenter', 'editor', 'owner'];
 export const ROLE_RANK = { viewer: 1, commenter: 2, editor: 3, owner: 4 };
 
+/** How many owners a workspace can have, and how many can be set on one board. */
+export const MAX_OWNERS = 3;
+
 export function roleAtLeast(role, needed) {
   return (ROLE_RANK[role] || 0) >= ROLE_RANK[needed];
 }

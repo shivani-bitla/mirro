@@ -9,10 +9,12 @@ import { Avatar, RoleSelect, plural, roleLabel, timeAgo } from './kit.jsx';
 import { Logo } from './icons.jsx';
 import { askConfirm, askText, toast } from './overlays.jsx';
 
-/** "Maya Rao is the owner." or "Maya Rao and Ravi Shah are the owners." */
+/** "Maya Rao is the admin owner. Ravi Shah and Lena Berg are owners too." */
 function owners(members) {
-  const names = members.filter((m) => m.role === 'owner').map((m) => m.name);
-  return names.length ? `${new Intl.ListFormat('en-GB').format(names)} ${names.length === 1 ? 'is the owner' : 'are the owners'}.` : '';
+  const admin = members.find((m) => m.is_admin);
+  const others = members.filter((m) => m.role === 'owner' && !m.is_admin).map((m) => m.name);
+  return [admin && `${admin.name} is the admin owner.`,
+    others.length && `${new Intl.ListFormat('en-GB').format(others)} ${others.length === 1 ? 'is an owner' : 'are owners'} too.`].filter(Boolean).join(' ');
 }
 
 export default function Home({ user, onLogout }) {
@@ -49,6 +51,7 @@ export default function Home({ user, onLogout }) {
   const isOwner = ws?.role === 'owner';
   const canCreate = isOwner || (ws?.role === 'editor' && ws.editors_can_create !== false);
   const shownTab = tab === 'settings' && !isOwner ? 'boards' : tab;
+  const canManage = (m) => isOwner && m.id !== user.id && !m.is_admin; // the admin owner answers to nobody else
   const openTab = (t) => { setMsg(null); setTab(t); };
   const newBoard = async () => {
     const title = await askText({ title: 'New board', label: 'Board name', value: 'Untitled board', action: 'Create board' });
@@ -77,14 +80,21 @@ export default function Home({ user, onLogout }) {
   const handOver = async (m) => {
     const ok = await askConfirm({
       title: `Hand ${ws.name} to ${m.name}?`,
-      body: `${m.name} will be the owner, able to manage the people and every board here. You become an editor, and can't undo this yourself. You still own the boards you created.`,
+      body: `${m.name} will be ${ws.is_admin ? 'the admin owner, able to manage the people and every board here, and the only one who can delete the workspace' : 'an owner, able to manage the people and every board here'}. You become an editor, and can't undo this yourself. You still own the boards you created.`,
       action: 'Hand over',
     });
     if (!ok) return;
     try {
       await api(`/workspaces/${wid}/handover`, { method: 'POST', body: { user_id: m.id } });
-      setMsg({ text: `${m.name} now owns this workspace. You can still edit its boards.` });
+      setMsg({ text: `${m.name} is now ${ws.is_admin ? 'the admin owner' : 'an owner'} of this workspace. You can still edit its boards.` });
       load();
+      api(`/workspaces/${wid}/members`).then((r) => setMembers(r.members));
+    } catch (e) { setMsg({ text: e.message, bad: true }); }
+  };
+  const setRole = async (m, role) => {
+    try {
+      await api(`/workspaces/${wid}/members`, { method: 'POST', body: { email: m.email, role } });
+      setMsg(null);
       api(`/workspaces/${wid}/members`).then((r) => setMembers(r.members));
     } catch (e) { setMsg({ text: e.message, bad: true }); }
   };
@@ -201,8 +211,10 @@ export default function Home({ user, onLogout }) {
                 <li key={m.id}>
                   <Avatar id={m.id} name={m.name} size={34} />
                   <span className="who"><b>{m.name}{m.id === user.id ? ' (you)' : ''}</b><span className="muted small">{m.email || `@${m.handle}`}</span></span>
-                  <span className="muted">{roleLabel(m.role)}</span>
-                  {isOwner && m.id !== user.id && (
+                  {canManage(m)
+                    ? <RoleSelect className="quiet" aria-label={`Role of ${m.name} in this workspace`} value={m.role} onChange={(role) => setRole(m, role)} />
+                    : <span className="muted">{m.is_admin ? 'Admin owner' : roleLabel(m.role)}</span>}
+                  {canManage(m) && (
                     <>
                       <button type="button" className="link" aria-label={`Hand this workspace to ${m.name}`} onClick={() => handOver(m)}>Hand over</button>
                       <button type="button" className="link" aria-label={`Remove ${m.name}`} onClick={() => removeMember(m)}>Remove</button>
@@ -227,13 +239,13 @@ export default function Home({ user, onLogout }) {
             </div>
             <div>
               <h3>Ownership</h3>
-              <p className="muted">{owners(members)} To give the workspace to someone else, press Hand over next to their name in Members.</p>
+              <p className="muted">{owners(members)} A workspace can have up to 3 owners, and there is always one admin owner. To give your place to someone else, press Hand over next to their name in Members.</p>
               <button type="button" onClick={() => openTab('members')}>Open Members</button>
             </div>
             <div>
               <h3>Delete this workspace</h3>
-              <p className="muted">Deletes it and every board in it, for everyone. Only owners can do this.</p>
-              <button type="button" className="danger" onClick={deleteWorkspace}>Delete workspace</button>
+              <p className="muted">This deletes it and every board in it, for everyone. Only the admin owner can do this.</p>
+              {ws.is_admin && <button type="button" className="danger" onClick={deleteWorkspace}>Delete workspace</button>}
             </div>
           </section>
         )}

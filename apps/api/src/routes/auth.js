@@ -25,7 +25,7 @@ export async function createUser(pool, { email, name, isBot = false, userId = nu
 
 export async function createWorkspace(pool, userId, name) {
   const wid = id('w');
-  await pool.query('INSERT INTO workspaces (id, name, created_by) VALUES ($1,$2,$3)', [wid, name, userId]);
+  await pool.query('INSERT INTO workspaces (id, name, created_by, admin_id) VALUES ($1,$2,$3,$3)', [wid, name, userId]);
   await pool.query("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1,$2,'owner')", [wid, userId]);
   return wid;
 }

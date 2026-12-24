@@ -732,7 +732,93 @@ d('Mirro stack', () => {
     expect(await create(editor)).toBe(201);
   });
 
-  it('only owners can delete a workspace, and its boards close for everyone', async () => {
+  it('a workspace and a board have up to 3 owners', async () => {
+    const t = (await http('POST', '/api/eval/session')).body;
+    const B = `/api/boards/${t.board_id}`;
+    const wid = (await http('GET', B, t.owner_token)).body.board.workspace_id;
+    const people = [];
+    for (const name of ['Ana', 'Ben', 'Cat', 'Dev', 'Eli']) {
+      people.push((await http('POST', '/api/auth/register', null, { email: `${name}${Date.now()}@t.io`, password: 'secret12', name })).body.user);
+    }
+    const [ana, ben, cat, dev, eli] = people;
+    const owner = (await http('GET', '/api/auth/me', t.owner_token)).body.user;
+    const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+
+    for (const [path, table, key, group] of [[`/api/workspaces/${wid}`, 'workspace_members', 'workspace_id', wid], [B, 'board_members', 'board_id', t.board_id]]) {
+      const set = async (p, role) => { const r = await http('POST', `${path}/members`, t.owner_token, { email: p.email, role }); return [r.status, r.body.error]; };
+      const ownerIds = async () => (await pool.query(`SELECT user_id FROM ${table} WHERE ${key} = $1 AND role = 'owner'`, [group])).rows.map((r) => r.user_id).sort();
+      const ids = (...who) => who.map((p) => p.id).sort();
+      const ok = [201, undefined], full = [409, 'too_many_owners'];
+
+      // the third and the fourth owner asked for at the same moment: only one gets in
+      expect(await set(ana, 'owner'), path).toEqual(ok);
+      const both = await Promise.all([set(ben, 'owner'), set(cat, 'owner')]);
+      expect(both.map(([status]) => status).sort(), path).toEqual([201, 409]);
+      for (const p of [ben, cat]) await set(p, 'editor');
+      expect(await set(ben, 'owner'), path).toEqual(ok);
+      expect(await set(cat, 'owner'), path).toEqual(full);
+      expect(await set(ben, 'owner'), path).toEqual(ok); // already one of the three
+      expect(await set(cat, 'commenter'), path).toEqual(ok);
+      expect(await ownerIds(), path).toEqual(ids(owner, ana, ben));
+
+      // a group with more owners than that, from before the limit, keeps them but gets no new ones
+      await pool.query(`INSERT INTO ${table} (${key}, user_id, role) VALUES ($1,$2,'owner'), ($1,$3,'owner') ON CONFLICT (${key}, user_id) DO UPDATE SET role = 'owner'`, [group, cat.id, dev.id]);
+      expect(await set(eli, 'owner'), path).toEqual(full);
+      expect(await set(dev, 'editor'), path).toEqual(ok);
+      expect(await set(dev, 'owner'), path).toEqual(full);
+      expect(await ownerIds(), path).toEqual(ids(owner, ana, ben, cat));
+      expect(await set(cat, 'editor'), path).toEqual(ok);
+
+      // room for one: on the board, the workspace's three owners don't fill it up
+      expect(await set(ana, 'editor'), path).toEqual(path === B ? [400, 'workspace_owner'] : ok);
+      if (path !== B) expect(await set(ana, 'owner'), path).toEqual(ok);
+    }
+
+    // with three owners, handing over swaps one for another
+    expect((await http('POST', `${B}/handover`, t.owner_token, { user_id: cat.id })).status).toBe(200);
+    expect((await http('GET', B, t.owner_token)).body.role).toBe('owner'); // through the workspace
+    await pool.end();
+  });
+
+  it('a workspace always has one admin owner, whom the other owners cannot lower or remove', async () => {
+    const register = async (name) => (await http('POST', '/api/auth/register', null, { email: `${name}${Date.now()}@t.io`, password: 'secret12', name })).body;
+    const [ana, ben, cat] = [await register('Ana'), await register('Ben'), await register('Cat')];
+    const wid = (await http('POST', '/api/workspaces', ana.token, { name: 'Shared' })).body.id;
+    const W = `/api/workspaces/${wid}`;
+    const set = (by, p, role) => http('POST', `${W}/members`, by.token, { email: p.user.email, role });
+    const admins = async () => (await http('GET', `${W}/members`, cat.token)).body.members.filter((m) => m.is_admin).map((m) => m.name);
+    const mine = async (p) => (await http('GET', '/api/workspaces', p.token)).body.workspaces.find((w) => w.id === wid);
+    await set(ana, ben, 'owner');
+    await set(ana, cat, 'editor');
+    expect(await admins()).toEqual(['Ana']);
+    expect([(await mine(ana)).is_admin, (await mine(ben)).is_admin]).toEqual([true, false]);
+
+    for (const role of ['editor', 'viewer']) expect((await set(ben, ana, role)).body.error).toBe('admin_owner');
+    expect((await http('DELETE', `${W}/members/${ana.user.id}`, ben.token)).body.error).toBe('admin_owner');
+    expect((await http('DELETE', W, ben.token)).status).toBe(403);
+    expect((await mine(ana)).role).toBe('owner');
+
+    // another owner handing over leaves the admin owner alone; the admin owner passes the role on
+    expect((await http('POST', `${W}/handover`, ben.token, { user_id: cat.user.id })).status).toBe(200);
+    expect(await admins()).toEqual(['Ana']);
+    expect((await http('POST', `${W}/handover`, ana.token, { user_id: ben.user.id })).status).toBe(200);
+    expect(await admins()).toEqual(['Ben']);
+    expect([(await mine(ana)).role, (await mine(ben)).role, (await mine(cat)).role]).toEqual(['editor', 'owner', 'owner']);
+
+    // a workspace from before: its creator if they still own it, otherwise the owner who has been here longest
+    const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+    const { migrate } = await import('@mirro/shared/node');
+    const upgrade = async () => { await pool.query('UPDATE workspaces SET admin_id = NULL WHERE id = $1', [wid]); await migrate(pool); };
+    await upgrade();
+    expect(await admins()).toEqual(['Ben']);
+    await set(ben, ana, 'owner');
+    await upgrade();
+    expect(await admins()).toEqual(['Ana']);
+    await pool.end();
+    expect((await http('DELETE', W, ana.token)).status).toBe(200);
+  });
+
+  it('only the admin owner can delete a workspace, and its boards close for everyone', async () => {
     const t = (await http('POST', '/api/eval/session')).body;
     const B = `/api/boards/${t.board_id}`;
     const wid = (await http('GET', B, t.owner_token)).body.board.workspace_id;
@@ -743,8 +829,8 @@ d('Mirro stack', () => {
     await http('POST', `${W}/members`, t.owner_token, { email: user.email, role: 'editor' });
     const link = (await http('POST', `${B}/share-links`, t.owner_token, { role: 'viewer' })).body.token;
 
-    // the eval editor was invited to the board only
-    for (const token of [member, t.editor_token]) expect((await http('DELETE', W, token)).status).toBe(403);
+    expect((await http('DELETE', W, member)).status).toBe(403);
+    expect((await http('DELETE', W, t.editor_token)).status).toBe(404); // invited to the board only
     const open = [await connect(syncA.port, t.board_id, member), await connect(syncB.port, t.board_id, t.editor_token)];
     const conns = () => [syncA, syncB].flatMap((x) => [...(x.rooms.rooms.get(t.board_id)?.conns.values() || [])]);
     expect(conns()).toHaveLength(2);
@@ -759,7 +845,7 @@ d('Mirro stack', () => {
     }
     expect((await http('POST', `/api/share/${link}/join`, member)).status).toBe(404);
     expect((await http('POST', '/api/boards', t.owner_token, { workspace_id: wid })).status).toBe(403);
-    expect((await http('DELETE', W, t.owner_token)).status).toBe(403);
+    expect((await http('DELETE', W, t.owner_token)).status).toBe(404);
     expect((await http('GET', '/api/workspaces', t.owner_token)).body.workspaces.map((w) => w.id)).not.toContain(wid);
     expect((await http('GET', '/api/boards', t.editor_token)).body.boards).toEqual([]);
     expect((await http('GET', `/api/boards/${keptBoard}`, t.owner_token)).body.role).toBe('owner');

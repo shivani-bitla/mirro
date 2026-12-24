@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS workspaces (
 
 ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS editors_can_create BOOLEAN NOT NULL DEFAULT TRUE; -- boards; owners always can
 ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+-- The admin owner: the one owner who can delete the workspace. Always also an 'owner' in workspace_members.
+ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS admin_id TEXT REFERENCES users(id);
 
 CREATE TABLE IF NOT EXISTS workspace_members (
   workspace_id TEXT REFERENCES workspaces(id) ON DELETE CASCADE,
@@ -25,6 +27,12 @@ CREATE TABLE IF NOT EXISTS workspace_members (
   role TEXT NOT NULL CHECK (role IN ('owner','editor','commenter','viewer')),
   PRIMARY KEY (workspace_id, user_id)
 );
+
+-- Workspaces from before there was an admin owner: whoever created it, or if they handed it over, the owner with the oldest account.
+UPDATE workspaces w SET admin_id = (
+  SELECT m.user_id FROM workspace_members m JOIN users u ON u.id = m.user_id WHERE m.workspace_id = w.id AND m.role = 'owner'
+  ORDER BY m.user_id = w.created_by DESC, u.created_at, u.id LIMIT 1)
+WHERE admin_id IS NULL;
 
 CREATE TABLE IF NOT EXISTS boards (
   id TEXT PRIMARY KEY,

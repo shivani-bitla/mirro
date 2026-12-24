@@ -35,8 +35,11 @@ export default function ShareDialog({ boardId, me, onClose }) {
     } catch (e2) { setMsg({ text: e2.message, bad: true }); }
   };
   const setRole = async (m, role) => {
-    await api(`/boards/${boardId}/members`, { method: 'POST', body: { user_id: m.id, role } });
-    load();
+    try {
+      await api(`/boards/${boardId}/members`, { method: 'POST', body: { user_id: m.id, role } });
+      setMsg(null);
+      load();
+    } catch (e) { setMsg({ text: e.message, bad: true }); }
   };
   const handOver = async (m) => {
     const keepsRole = members.find((x) => x.id === me.id)?.source === 'workspace';

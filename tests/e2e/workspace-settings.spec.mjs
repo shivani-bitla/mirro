@@ -31,7 +31,7 @@ test('an owner limits who creates boards, then deletes the workspace', async ({ 
   const anas = await open(ana, '/');
   await openTeam(anas);
   await anas.getByRole('tab', { name: 'Settings' }).click();
-  await expect(anas.locator('.settings')).toContainText('Ana is the owner.');
+  await expect(anas.locator('.settings')).toContainText('Ana is the admin owner.');
   await anas.getByLabel('Who can create boards').selectOption('owners');
   await expect(anas.locator('.settings .note')).toHaveText('Saved. Only owners can create boards.');
 
