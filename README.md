@@ -91,7 +91,7 @@ node tests/load/eval-load.js 1000 50   # 1,000 concurrent REST writes from sever
 | `tests/e2e/loops.spec.mjs` | An open tab stays quiet: the AI panel asks for its jobs every few seconds, and a tab whose access ended stops trying to connect. |
 | `tests/e2e/workspace-settings.spec.mjs` | An owner stopping editors from creating boards, then deleting the workspace after typing its name. |
 | `tests/e2e/board-role.spec.mjs` | An owner making a workspace editor a viewer on one board in the Share dialog, and back, with that person's open board following. |
-| `tests/e2e/ownership.spec.mjs` | Handing over a board and a workspace, and removing someone, with the other person's open board following at once. |
+| `tests/e2e/ownership.spec.mjs` | Handing over a board and a workspace, and removing someone, with the other person's open board following at once. The limit of 3 owners, and what the others can't do to the admin owner. |
 | `tests/e2e/realtime.spec.mjs` | Six real browsers plus 40 REST writers editing one board with no lost edits, concurrent moves and patches, offline edits merging on reconnect, a viewer forging raw CRDT updates, Ctrl+Z on an AI result propagating to other browsers, notifications jumping to their comment, and a 2,000-object board loading in under 2 s with smooth frames. |
 
 CI runs all of them on every push (`.github/workflows/ci.yml`).
