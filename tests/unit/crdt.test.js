@@ -2,8 +2,9 @@ import { describe, it, expect } from 'vitest';
 import * as Y from 'yjs';
 import {
   createObject, updateObject, deleteObjects, listObjects, getObject, applyTrackedChange, revertAction,
-  diffToTarget, clusterChange, diagramChange, sanitizeFields,
+  diffToTarget, clusterChange, sanitizeFields,
 } from '@mirro/shared';
+import { diagramChange } from '../../apps/worker/src/diagram.js';
 
 /** Two replicas exchanging updates, like two browsers through the sync server. */
 function pair() {

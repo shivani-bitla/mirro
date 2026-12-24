@@ -1,6 +1,6 @@
 // Pure layout helpers that turn AI output into a change set (see actions.js).
 // Kept free of any model or network code so they can be unit-tested.
-import { NOTE, ZONE, SHAPE_STROKE, LINE_STROKE } from './palette.js';
+import { NOTE, ZONE } from './palette.js';
 
 export function bounds(objs) {
   if (!objs.length) return { x: 0, y: 0, w: 0, h: 0 };
@@ -48,76 +48,6 @@ export function clusterChange(themes, notes, origin) {
       });
     });
     cx += fw + 48;
-  });
-  return change;
-}
-
-const KIND_STYLE = {
-  client: { type: 'rect', fill: ZONE.blue },
-  service: { type: 'rect', fill: ZONE.white },
-  gateway: { type: 'rect', fill: ZONE.purple },
-  database: { type: 'ellipse', fill: ZONE.green },
-  cache: { type: 'ellipse', fill: ZONE.orange },
-  queue: { type: 'rect', fill: ZONE.pink },
-  storage: { type: 'ellipse', fill: ZONE.cyan },
-  external: { type: 'rect', fill: ZONE.grey },
-};
-
-/**
- * Layered left-to-right layout for a node/edge diagram.
- * nodes: [{ id, label, kind }], edges: [{ from, to, label }]
- */
-export function diagramChange({ title, nodes, edges }, at = { x: 0, y: 0 }) {
-  const ids = new Set(nodes.map((n) => n.id));
-  const es = edges.filter((e) => ids.has(e.from) && ids.has(e.to) && e.from !== e.to);
-  // rank = longest path from a source, ignoring back edges (simple DFS cycle guard)
-  const out = new Map(nodes.map((n) => [n.id, []]));
-  es.forEach((e) => out.get(e.from).push(e.to));
-  const indeg = new Map(nodes.map((n) => [n.id, 0]));
-  es.forEach((e) => indeg.set(e.to, indeg.get(e.to) + 1));
-  const rank = new Map(nodes.map((n) => [n.id, 0]));
-  const queue = nodes.filter((n) => indeg.get(n.id) === 0).map((n) => n.id);
-  if (!queue.length && nodes.length) queue.push(nodes[0].id);
-  const seen = new Set();
-  while (queue.length) {
-    const id = queue.shift();
-    if (seen.has(id)) continue;
-    seen.add(id);
-    for (const nx of out.get(id)) {
-      if (!seen.has(nx)) {
-        rank.set(nx, Math.max(rank.get(nx), rank.get(id) + 1));
-        indeg.set(nx, indeg.get(nx) - 1);
-        if (indeg.get(nx) <= 0) queue.push(nx);
-      }
-    }
-  }
-  for (const n of nodes) if (!seen.has(n.id)) rank.set(n.id, 0);
-  const layers = [];
-  nodes.forEach((n) => {
-    const r = rank.get(n.id);
-    (layers[r] ||= []).push(n);
-  });
-  const W = 200, H = 90, GX = 120, GY = 50, pad = 60, header = 60;
-  const maxRows = Math.max(1, ...layers.filter(Boolean).map((l) => l.length));
-  const colsUsed = layers.length;
-  const frameW = pad * 2 + colsUsed * W + (colsUsed - 1) * GX;
-  const frameH = header + pad + maxRows * H + (maxRows - 1) * GY;
-  const change = { create: [] };
-  change.create.push({ ref: 'frame', type: 'frame', x: at.x, y: at.y, w: frameW, h: frameH, text: title || 'Diagram', fill: ZONE.white, z: -1e12 });
-  layers.forEach((layer, c) => {
-    if (!layer) return;
-    const offset = ((maxRows - layer.length) * (H + GY)) / 2;
-    layer.forEach((n, r) => {
-      const st = KIND_STYLE[n.kind] || KIND_STYLE.service;
-      change.create.push({
-        ref: `n:${n.id}`, type: st.type, fill: st.fill, stroke: SHAPE_STROKE,
-        x: at.x + pad + c * (W + GX), y: at.y + header + offset + r * (H + GY), w: W, h: H,
-        text: n.label, kind: n.kind || 'service',
-      });
-    });
-  });
-  es.forEach((e) => {
-    change.create.push({ type: 'connector', from: `n:${e.from}`, to: `n:${e.to}`, text: e.label || '', stroke: LINE_STROKE });
   });
   return change;
 }

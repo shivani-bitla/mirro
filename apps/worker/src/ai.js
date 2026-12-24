@@ -105,15 +105,20 @@ export const diagram = (prompt) => modelOrRules('diagram', () => askDiagram(prom
 async function askDiagram(prompt) {
   const out = await ask(
     'You draw clear software/system diagrams as a graph. Use 4-14 nodes with short labels (max 5 words) and directed edges ' +
-      'showing the main request/data flow. Edge labels are optional and very short. Node ids are short slugs.',
+      'showing the main request/data flow. Edge labels are optional, at most 3 words. Node ids are short slugs. ' +
+      'Then give each node its own cell in a grid of at most 5 columns and 5 rows (column 0 is the left edge, row 0 the top). ' +
+      'The main flow runs from left to right. Connected nodes go in neighbouring cells, and arrows should not cross each other or pass other nodes.',
     `Draw: ${prompt.slice(0, 2000)}`,
+    // the cells come last, so that the model has the whole graph in front of it when it places the nodes
     obj({
       title: { type: 'string' },
       nodes: { type: 'array', items: obj({ id: { type: 'string' }, label: { type: 'string' }, kind: { type: 'string', enum: KINDS } }) },
       edges: { type: 'array', items: obj({ from: { type: 'string' }, to: { type: 'string' }, label: { type: 'string' } }) },
+      cells: { type: 'array', items: obj({ node: { type: 'string' }, column: { type: 'integer' }, row: { type: 'integer' } }) },
     }),
   );
-  return { ...out, nodes: out.nodes.slice(0, 30), edges: out.edges.slice(0, 60) };
+  const cells = new Map((out.cells || []).map((c) => [c.node, { column: c.column, row: c.row }]));
+  return { title: out.title, nodes: out.nodes.slice(0, 30).map((n) => ({ ...n, ...cells.get(n.id) })), edges: out.edges.slice(0, 60) };
 }
 
 export const summary = (objects) => modelOrRules('summary', () => askSummary(objects), () => H.summarize(objects));

@@ -1,7 +1,7 @@
 // Imperative canvas controller: camera, tools, pointer/keyboard interaction,
 // text editing overlay, and the render loop. React only renders chrome around it.
 import { drawCommentCounts, drawScene, drawGrid, drawObject, FONT, layoutText, onFontsLoaded, textBox, textHeight } from './render.js';
-import { connectorPoints, distToSegment, intersects, contains, boundsOf, rectOf } from './geometry.js';
+import { connectorPoints, distToConnector, intersects, contains, boundsOf, rectOf } from './geometry.js';
 import { hasTextStyle, TEXT_PAD, textStyle } from './textStyle.js';
 import { ACCENT, DEFAULTS, NOTE } from '@mirro/shared';
 import { askText } from '../ui/overlays.jsx';
@@ -208,7 +208,7 @@ export class CanvasController {
       const o = list[i];
       if (o.type === 'connector') {
         const p = connectorPoints(o, get);
-        if (p && distToSegment({ x: wx, y: wy }, p.a, p.b) < tol) return o;
+        if (p && distToConnector({ x: wx, y: wy }, p) < tol) return o;
       } else if (wx >= o.x && wx <= o.x + o.w && wy >= o.y && wy <= o.y + o.h) {
         return o;
       }

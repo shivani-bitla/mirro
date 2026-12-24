@@ -1,7 +1,7 @@
 // PNG / SVG / PDF export of the whole board (or the current selection).
 import { INK, LINE_STROKE, NOTE, SHAPE_STROKE, ZONE } from '@mirro/shared';
 import { drawScene, FONT, fontReady, frameTitle, layoutText, textX } from './render.js';
-import { boundsOf, connectorPoints } from './geometry.js';
+import { boundsOf, connectorPath, connectorPoints } from './geometry.js';
 import { TEXT_PAD, textStyle } from './textStyle.js';
 
 function sceneBounds(objs, get) {
@@ -78,8 +78,9 @@ export function toSVG(objs, get) {
     else if (o.type === 'connector') {
       const p = connectorPoints(o, get);
       if (!p) continue;
-      out.push(`<line x1="${p.a.x}" y1="${p.a.y}" x2="${p.b.x}" y2="${p.b.y}" stroke="${esc(o.stroke || LINE_STROKE)}" stroke-width="2" marker-end="url(#arrow)"/>`);
-      if (o.text) out.push(`<text x="${(p.a.x + p.b.x) / 2}" y="${(p.a.y + p.b.y) / 2 - 6}" font-size="14" text-anchor="middle" fill="${SHAPE_STROKE}">${esc(o.text)}</text>`);
+      out.push(`<path d="${connectorPath(p.points)}" fill="none" stroke="${esc(o.stroke || LINE_STROKE)}" stroke-width="2" marker-end="url(#arrow)"/>`);
+      // the white outline keeps the line from running through the letters
+      if (o.text) out.push(`<text x="${p.label.x}" y="${p.label.y + 5}" font-size="14" font-weight="500" text-anchor="middle" fill="${SHAPE_STROKE}" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">${esc(o.text)}</text>`);
     }
   }
   out.push('</svg>');

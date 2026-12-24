@@ -2,7 +2,7 @@
 // text per object, and drops detail when zoomed far out, which keeps panning
 // smooth on 2,000+ object boards.
 import { ACCENT, INK, LINE_STROKE, NOTE, SHAPE_STROKE, ZONE } from '@mirro/shared';
-import { connectorPoints, intersects, rectOf } from './geometry.js';
+import { boundsOf, connectorPath, connectorPoints, intersects, rectOf } from './geometry.js';
 import { TEXT_PAD, textStyle } from './textStyle.js';
 
 // The font ships with the app, so text wraps at the same words on every computer.
@@ -200,11 +200,15 @@ export function drawObject(ctx, o, { zoom, get, editingId }) {
       ctx.strokeStyle = o.stroke || LINE_STROKE;
       ctx.fillStyle = o.stroke || LINE_STROKE;
       ctx.lineWidth = Math.max(2, 1.2 / zoom);
-      ctx.beginPath();
-      ctx.moveTo(p.a.x, p.a.y);
-      ctx.lineTo(p.b.x, p.b.y);
-      ctx.stroke();
-      const ang = Math.atan2(p.b.y - p.a.y, p.b.x - p.a.x);
+      if (p.points.length > 2) ctx.stroke(new Path2D(connectorPath(p.points)));
+      else {
+        ctx.beginPath();
+        ctx.moveTo(p.a.x, p.a.y);
+        ctx.lineTo(p.b.x, p.b.y);
+        ctx.stroke();
+      }
+      const before = p.points.at(-2);
+      const ang = Math.atan2(p.b.y - before.y, p.b.x - before.x);
       const s = Math.max(12, 8 / zoom);
       ctx.beginPath();
       ctx.moveTo(p.b.x, p.b.y);
@@ -213,7 +217,7 @@ export function drawObject(ctx, o, { zoom, get, editingId }) {
       ctx.closePath();
       ctx.fill();
       if (o.text && detail) {
-        const mx = (p.a.x + p.b.x) / 2, my = (p.a.y + p.b.y) / 2;
+        const { x: mx, y: my } = p.label;
         ctx.font = `500 14px ${FONT}`;
         const tw = ctx.measureText(o.text).width;
         ctx.fillStyle = '#fff';
@@ -233,9 +237,8 @@ export function drawObject(ctx, o, { zoom, get, editingId }) {
 }
 
 export function connectorBounds(o, get) {
-  const p = connectorPoints(o, get);
-  if (!p) return null;
-  return { x: Math.min(p.a.x, p.b.x), y: Math.min(p.a.y, p.b.y), w: Math.abs(p.a.x - p.b.x) + 1, h: Math.abs(p.a.y - p.b.y) + 1 };
+  const b = boundsOf([o], get);
+  return b && { ...b, w: b.w + 1, h: b.h + 1 };
 }
 
 /** Draw every visible object. Returns how many were drawn (for the perf HUD). */
