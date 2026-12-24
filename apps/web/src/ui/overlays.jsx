@@ -9,7 +9,7 @@ let emit = () => {};
 let nextId = 1;
 const ask = (dialog) => new Promise((resolve) => emit({ type: 'dialog', dialog: { ...dialog, id: nextId++, resolve } }));
 
-/** Ask for one line of text. Resolves to the string, or null if cancelled. */
+/** Ask for one line of text, or another kind of input (`input` is its props). Resolves to the string, or null if cancelled. */
 export const askText = (opts) => ask({ kind: 'text', ...opts });
 /** Ask a yes/no question. Resolves to true or false. */
 export const askConfirm = (opts) => ask({ kind: 'confirm', ...opts });
@@ -52,8 +52,8 @@ function AskDialog({ d, done }) {
           <div className="field">
             <label htmlFor="ask-text">{d.label}</label>
             <div className="mic-box">
-              <input ref={box} id="ask-text" value={value} onChange={(e) => setValue(e.target.value)} onFocus={(e) => e.target.select()} autoFocus maxLength={120} />
-              <MicButton box={box} autoStart={d.speak} />
+              <input ref={box} id="ask-text" value={value} onChange={(e) => setValue(e.target.value)} onFocus={(e) => e.target.select()} autoFocus maxLength={120} {...d.input} />
+              {!d.input && <MicButton box={box} autoStart={d.speak} />}
             </div>
           </div>
         )}

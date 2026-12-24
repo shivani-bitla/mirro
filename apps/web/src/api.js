@@ -64,6 +64,7 @@ export async function api(path, { method = 'GET', body } = {}) {
     const err = new Error(data.message || data.error || `HTTP ${res.status}`);
     err.status = res.status;
     err.code = data.error;
+    err.link = data.link; // the share link behind it, when one ended
     throw err;
   }
   return data;

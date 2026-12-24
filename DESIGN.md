@@ -62,6 +62,14 @@ Numbers that change in place, such as the zoom level, use equal-width digits so 
 - **A text style covers the whole note, shape or text box**, not single words. That suits short notes, and keeps the text a plain string for the AI and the API. Notes and shapes still shrink their text when it doesn't fit, and the size menu then says which size is shown. Text boxes grow instead.
 - **Board cards show the real board.** The preview uses the same drawing code as the canvas and only loads when the card scrolls into view.
 - **The boards and account pages have a background picture; the board doesn't.** The picture is sticky notes in paler versions of the board's colours, kept to the bottom edge. Text you need to read sits on white cards or on the plain blue above the notes. It is one 4 KB SVG (`apps/web/src/assets/background.svg`), so it stays sharp on any screen. Behind a real board it would get mixed up with people's own notes.
+- **A share link is written as a sentence**, not as a row of settings: "Can view until Wed, 30 Dec, 11:40 am. Maya Rao joined, and loses access when it ends." It answers what the link allows, until when, who used it and what happens to them, in the order people ask. The address itself says nothing useful, so there is only a button to copy it.
+- **Guests get the same facts at each step.** Before signing in they see who invited them, to which board and on which terms. On the board, the same terms are behind the role label at the top, which shows the time left and turns amber in the last hour. After the end, the page says what happened and who to ask. A dead link says so at once, before anyone makes an account for nothing.
+- **Changing when a link ends opens a small dialog** instead of a dropdown in the row, because a dropdown applies its value at once, and one press of an arrow key could cut people off.
+
+  ![The share dialog before and after](docs/screens/share-owner.png)
+
+  ![What a guest sees at each step, before and after](docs/screens/share-guest.png)
+
 - **Dialogs are the browser's own `<dialog>` element**, restyled. The browser handles focus, Escape and the background, and canvas shortcuts are off while one is open, so pressing Delete in a text box can't delete part of the board.
 - **Voice works wherever you write, and always the same way.** Every text box has a microphone in its bottom right corner: comments, the AI prompt, and names in dialogs. On the board, an open text box has a Speak button under it. All of them turn red while listening, and all of them stop with the same button, `Alt M` (`⌥ M` on a Mac) or Escape. Only one listens at a time.
 - **The toolbar's microphone goes by what you are doing.** It speaks into the text you are editing, or the object you have selected. With nothing selected, each sentence becomes a new sticky note, text, rectangle or ellipse, placed where nothing is covered.

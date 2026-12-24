@@ -12,8 +12,8 @@ export function Avatar({ id, name, color, size = 28, ...rest }) {
 }
 
 /** A button with a dropdown. Closes on outside click, Escape, or when an item calls close(). */
-export function Menu({ trigger, children, className = '', align = 'right', up = false }) {
-  const [open, setOpen] = useState(false);
+export function Menu({ trigger, children, className = '', align = 'right', up = false, startOpen = false }) {
+  const [open, setOpen] = useState(startOpen);
   const ref = useRef(null);
   useEffect(() => {
     if (!open) return undefined;
@@ -34,6 +34,12 @@ export function Menu({ trigger, children, className = '', align = 'right', up = 
 export const ROLES = ['owner', 'editor', 'commenter', 'viewer'];
 const ROLE_LABEL = { owner: 'Owner', editor: 'Can edit', commenter: 'Can comment', viewer: 'Can view' };
 export const roleLabel = (r) => ROLE_LABEL[r] || r;
+// "You can ..." and "They can ..."
+export const ROLE_CAN = {
+  editor: 'add, change and delete anything on the board',
+  commenter: 'read and write comments, but not change the board',
+  viewer: 'look around and read comments, but not change anything',
+};
 
 /** For someone in the workspace, `inherited` is their role there. It is offered first, with the value ''. */
 export function RoleSelect({ value, onChange, roles = ROLES, inherited, ...rest }) {
@@ -59,12 +65,25 @@ export function timeAgo(iso) {
 
 export const isPast = (iso) => Boolean(iso) && new Date(iso) <= new Date();
 
-/** When a share link stops working. Links made before links expired have no date. */
-export function expiryLabel(iso) {
-  if (!iso) return 'Never expires';
-  if (isPast(iso)) return 'Expired';
-  const hours = (new Date(iso) - Date.now()) / 3600_000;
-  return hours <= 24 ? `Expires in ${Math.ceil(hours)} h` : `Expires ${shortDate(new Date(iso))}`;
+/** A day and time, such as "Wed, 30 Dec, 11:40 am". The year is there only when it isn't this one. */
+export function dayAndTime(iso) {
+  const d = new Date(iso);
+  const year = d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric';
+  return d.toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year, hour: 'numeric', minute: '2-digit' });
+}
+
+export function timeLeft(iso) {
+  const min = Math.round((new Date(iso) - Date.now()) / 60_000);
+  if (min < 1) return 'under a minute left';
+  if (min < 60) return `${min} min left`;
+  const hours = Math.round(min / 60);
+  return hours < 48 ? `${plural(hours, 'hour')} left` : `${plural(Math.round(hours / 24), 'day')} left`;
+}
+
+/** "Maya, Dev and Lena", or "Maya, Dev and 4 others" for a longer list. */
+export function nameList(names) {
+  const shown = names.length > 3 ? [...names.slice(0, 2), `${names.length - 2} others`] : names;
+  return new Intl.ListFormat('en-GB').format(shown);
 }
 
 export function Time({ at }) {

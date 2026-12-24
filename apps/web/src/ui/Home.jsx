@@ -5,7 +5,7 @@ import { go } from '../App.jsx';
 import Notifications from './Notifications.jsx';
 import AccountMenu from './AccountMenu.jsx';
 import BoardThumb from './BoardThumb.jsx';
-import { Avatar, RoleSelect, plural, roleLabel, timeAgo } from './kit.jsx';
+import { Avatar, RoleSelect, plural, roleLabel, shortDate, timeAgo } from './kit.jsx';
 import { Logo } from './icons.jsx';
 import { askConfirm, askText, toast } from './overlays.jsx';
 
@@ -189,7 +189,7 @@ export default function Home({ user, onLogout }) {
             {shared.length > 0 && (
               <>
                 <h2 className="section">Shared with you</h2>
-                <div className="grid">{shared.map((b) => <BoardCard key={b.id} board={b} detail={roleLabel(b.role)} />)}</div>
+                <div className="grid">{shared.map((b) => <BoardCard key={b.id} board={b} detail={`${roleLabel(b.role)}${b.expires_at ? ` until ${shortDate(new Date(b.expires_at))}` : ''}`} />)}</div>
               </>
             )}
           </>

@@ -12,7 +12,7 @@ import { authMiddleware, HttpError, wrap } from './lib.js';
 import { toNodeHandler } from 'better-auth/node';
 import authRoutes, { ensureMirroUser } from './routes/auth.js';
 import { createAuth } from './betterAuth.js';
-import boardRoutes from './routes/boards.js';
+import boardRoutes, { describeLink } from './routes/boards.js';
 import contentRoutes from './routes/content.js';
 import evalRoutes from './routes/eval.js';
 
@@ -45,6 +45,7 @@ export async function startApi({ port = Number(process.env.API_PORT || process.e
     log.info?.('[api] eval hooks enabled');
   }
   app.use('/api/auth', authRoutes(pool, auth, betterAuthInstance.api));
+  app.get('/api/share/:token', describeLink(pool)); // no sign-in: it is what people see before they have an account
   app.use('/api', auth, boardRoutes(pool));
   app.use('/api', auth, contentRoutes(pool));
   app.use('/api', (_req, _res, next) => next(new HttpError(404, 'not_found')));
@@ -57,7 +58,7 @@ export async function startApi({ port = Number(process.env.API_PORT || process.e
   }
 
   app.use((err, _req, res, _next) => {
-    if (err instanceof HttpError) return res.status(err.status).json({ error: err.code, message: err.message });
+    if (err instanceof HttpError) return res.status(err.status).json({ error: err.code, message: err.message, ...err.details });
     if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'invalid_json' });
     log.error('[api]', err);
     res.status(500).json({ error: 'internal_error' });

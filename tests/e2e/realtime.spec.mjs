@@ -56,12 +56,18 @@ test('the owner picks when a share link expires, and revoking it closes the boar
   const links = async () => (await (await request.get(`/api/boards/${s.board_id}/share-links`, { headers: { authorization: `Bearer ${s.owner_token}` } })).json()).links;
   const daysLeft = async () => Math.round((new Date((await links())[0]?.expires_at) - Date.now()) / 86400_000);
   await page.getByRole('button', { name: 'Share' }).click();
-  await page.getByLabel('Link expires after').selectOption('30');
+  await page.getByLabel('How long the link works').selectOption({ label: 'for 30 days' });
   await page.getByRole('button', { name: 'Create link' }).click();
-  await expect(page.getByLabel('Change expiry')).toContainText(/Expires .*\d{4}/);
+  const row = page.locator('.links li');
+  await expect(row).toContainText('30 days left. Nobody has joined with it yet.');
   expect(await daysLeft()).toBe(30);
-  await page.getByLabel('Change expiry').selectOption('1');
-  await expect(page.getByLabel('Change expiry')).toContainText('Expires in 24 h');
+  await row.getByRole('button', { name: 'Change end date' }).click();
+  await page.getByLabel('Date and time').fill(await page.evaluate(() => { // a day from now, in the browser's own time zone
+    const d = new Date(Date.now() + 86400_000);
+    return new Date(d - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+  }));
+  await page.getByRole('button', { name: 'Set end time' }).click();
+  await expect(row).toContainText('24 hours left');
   expect(await daysLeft()).toBe(1);
 
   const { token } = await (await request.post('/api/auth/register', { data: { email: `guest${Date.now()}@t.io`, password: 'secret12', name: 'Guest' } })).json();
@@ -70,11 +76,13 @@ test('the owner picks when a share link expires, and revoking it closes the boar
   await expect(guest.locator('.status')).toHaveText('Live');
   await page.getByRole('button', { name: 'Close' }).last().click();
   await page.getByRole('button', { name: 'Share' }).click();
-  await expect(page.locator('.people li', { hasText: 'Guest' })).toContainText('By link until');
-  await page.locator('.links').getByRole('button', { name: 'Revoke' }).click();
-  await page.getByRole('dialog', { name: 'Revoke this link?' }).getByRole('button', { name: 'Revoke' }).click();
-  await expect(guest.getByRole('heading', { name: "This board can't be opened" })).toBeVisible();
-  await expect(page.locator('.people li', { hasText: 'Guest' })).toHaveCount(0);
+  const people = page.locator('.people:not(.links) li', { hasText: 'Guest' });
+  await expect(people).toContainText('By link, 24 hours left');
+  await expect(row).toContainText('Guest joined, and loses access when it ends.');
+  await row.getByRole('button', { name: 'Revoke' }).click();
+  await page.getByRole('dialog', { name: 'Revoke this link?' }).getByRole('button', { name: 'Revoke link' }).click();
+  await expect(guest.getByRole('heading', { name: /^Your access to Eval board .* has ended$/ })).toBeVisible();
+  await expect(people).toHaveCount(0);
   await guest.context().close();
   await ctx.close();
 });

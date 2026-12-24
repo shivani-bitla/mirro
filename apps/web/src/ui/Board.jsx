@@ -14,6 +14,7 @@ import CommentsPanel from './CommentsPanel.jsx';
 import AIPanel from './AIPanel.jsx';
 import HistoryPanel from './HistoryPanel.jsx';
 import ShareDialog from './ShareDialog.jsx';
+import { LinkAccess, LinkEnded } from './ShareLink.jsx';
 import AccountMenu from './AccountMenu.jsx';
 import TextBar from './TextBar.jsx';
 import { Avatar, Menu, plural, roleLabel } from './kit.jsx';
@@ -47,13 +48,15 @@ export default function Board({ boardId, user, onLogout }) {
   const [share, setShare] = useState(false);
   const [, setTick] = useState(0);
   const [hud, setHud] = useState(null);
+  const [justJoined] = useState(() => location.hash.endsWith('?joined')); // through a share link
 
   // declared before the store's effect, so that the last spoken words are saved before the store closes
   useEffect(() => () => endVoice('board'), [meta?.role, boardId]);
 
   useEffect(() => {
     api(`/boards/${boardId}`).then(setMeta).catch(setError);
-  }, [boardId]);
+    if (justJoined) history.replaceState(null, '', `#/b/${boardId}`);
+  }, [boardId, justJoined]);
 
   useEffect(() => {
     if (!meta || error) return; // once the board can't be opened, stop connecting to it
@@ -154,6 +157,7 @@ export default function Board({ boardId, user, onLogout }) {
   const onFocusObject = useCallback((id) => ctlRef.current?.focusObject(id), []);
   const onCounts = useCallback((m) => ctlRef.current?.setCommentCounts(m), []);
 
+  if (error?.link) return <LinkEnded link={error.link} user={user} joined />;
   if (error) return <div className="center"><h1>This board can't be opened</h1><p className="muted">{error.message}{error.status === 404 && `. You're signed in as ${user.name}; if it belongs to another account, sign in with that one.`}</p><a className="button" href="#/">Back to all boards</a></div>;
   if (!meta) return <div className="center muted">Opening board…</div>;
 
@@ -172,7 +176,9 @@ export default function Board({ boardId, user, onLogout }) {
         <a className="home-link" href="#/" aria-label="All boards" title="All boards"><Mark size={26} /></a>
         <button className="title-btn" onClick={rename} title={ro ? undefined : 'Rename'}>{meta.board.title}</button>
         <span className={`status ${status}`}>{STATUS[status] || STATUS.connecting}</span>
-        {ro && store && <span className="pill">{roleLabel(meta.role)}</span>}
+        {meta.by_link
+          ? <LinkAccess role={meta.role} access={meta.by_link} user={user} startOpen={justJoined} />
+          : ro && store && <span className="pill">{roleLabel(meta.role)}</span>}
         <div className="spacer" />
         {peers.length > 0 && (
           <div className="avatars" aria-label={`${plural(peers.length, 'other person').replace('persons', 'people')} on this board`}>

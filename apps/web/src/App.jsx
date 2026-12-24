@@ -4,6 +4,7 @@ import Login from './ui/Login.jsx';
 import Home from './ui/Home.jsx';
 import Board from './ui/Board.jsx';
 import Account from './ui/Account.jsx';
+import ShareLink from './ui/ShareLink.jsx';
 import { ba } from './api.js';
 import { openEarly } from './board/open.js';
 
@@ -80,11 +81,11 @@ export default function App() {
     // remember where to go after an OAuth round trip (e.g. a share link)
     if (!/^\/auth\//.test(hash)) sessionStorage.setItem('mirro.returnTo', hash);
     const authErr = hash.match(/^\/auth\/error.*[?&]error=([^&]+)/);
-    return <Login onAuthed={(u) => { setUser(u); const back = sessionStorage.getItem('mirro.returnTo'); if (back && back !== hash) go(back); }}
-      note={share ? 'Sign in or create an account to open the shared board.' : null}
-      error={authErr ? `Sign-in failed: ${decodeURIComponent(authErr[1]).replace(/_/g, ' ')}` : null} />;
+    const onAuthed = (u) => { setUser(u); const back = sessionStorage.getItem('mirro.returnTo'); if (back && back !== hash) go(back); };
+    if (share) return <ShareLink key={share[1]} token={share[1]} onAuthed={onAuthed} />;
+    return <Login onAuthed={onAuthed} error={authErr ? `Sign-in failed: ${decodeURIComponent(authErr[1]).replace(/_/g, ' ')}` : null} />;
   }
-  if (share) return <JoinShare token={share[1]} />;
+  if (share) return <ShareLink key={share[1]} token={share[1]} user={user} />;
   const b = hash.match(/^\/b\/([A-Za-z0-9_-]+)/);
   const logout = async () => {
     const viaLink = Boolean(auth.linkToken);
@@ -98,14 +99,4 @@ export default function App() {
   if (/^\/auth\//.test(hash)) { go(sessionStorage.getItem('mirro.returnTo') || '/'); return null; }
   if (b) return <Board key={b[1]} boardId={b[1]} user={user} onLogout={logout} />;
   return <Home user={user} onLogout={logout} />;
-}
-
-function JoinShare({ token }) {
-  const [err, setErr] = useState(null);
-  useEffect(() => {
-    api(`/share/${token}/join`, { method: 'POST' })
-      .then(({ board_id }) => go(`/b/${board_id}`))
-      .catch((e) => setErr(e.message));
-  }, [token]);
-  return <div className="center">{err ? <><h1>This link doesn't work</h1><p className="muted">{err}</p><a className="button" href="#/">Go to your boards</a></> : <span className="muted">Joining board…</span>}</div>;
 }
