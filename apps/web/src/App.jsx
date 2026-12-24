@@ -5,6 +5,7 @@ import Home from './ui/Home.jsx';
 import Board from './ui/Board.jsx';
 import Account from './ui/Account.jsx';
 import { ba } from './api.js';
+import { openEarly } from './board/open.js';
 
 /** Eval and deep links: #/b/<id>?token=<jwt> signs this tab in with that token. Returns whether there was one. */
 function takeLinkToken() {
@@ -16,11 +17,19 @@ function takeLinkToken() {
 }
 takeLinkToken(); // before the first sign-in check, which would otherwise restore an earlier account
 
+const boardInHash = () => location.hash.match(/^#\/b\/([A-Za-z0-9_-]+)/)?.[1];
+if (boardInHash()) openEarly(boardInHash());
+
 function useHash(onLinkToken) {
   const [hash, setHash] = useState(location.hash.slice(1) || '/');
   useEffect(() => {
+    let board = boardInHash();
     const on = () => {
-      if (takeLinkToken()) onLinkToken();
+      const signsIn = takeLinkToken();
+      // not for a link within the board that is already open, such as one to a comment
+      if (boardInHash() && (boardInHash() !== board || signsIn)) openEarly(boardInHash());
+      board = boardInHash();
+      if (signsIn) onLinkToken();
       setHash(location.hash.slice(1) || '/');
     };
     window.addEventListener('hashchange', on);

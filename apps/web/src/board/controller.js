@@ -43,6 +43,7 @@ export class CanvasController {
     this.bind(canvas, 'pointerdown', this.onPointerDown);
     this.bind(window, 'pointermove', this.onPointerMove);
     this.bind(window, 'pointerup', this.onPointerUp);
+    this.bind(window, 'pointercancel', this.onPointerCancel);
     this.bind(canvas, 'pointerleave', () => store.setCursor(null));
     this.bind(canvas, 'wheel', this.onWheel, { passive: false });
     this.bind(canvas, 'dblclick', this.onDblClick);
@@ -225,7 +226,7 @@ export class CanvasController {
     const { sx, sy } = this.eventPoint(e);
     const wp = this.toWorld(sx, sy);
     this.canvas.setPointerCapture?.(e.pointerId);
-    this.store.stopCapturing();
+    this.store.beginStep(); // one drag is one undo, even with a pause in the middle
 
     if (e.button === 1 || e.button === 2 || this.spaceDown || this.tool === 'hand') {
       this.drag = { kind: 'pan', sx, sy, cam: { ...this.cam } };
@@ -358,13 +359,21 @@ export class CanvasController {
     if (!d) return;
     this.drag = null;
     if (d.pending) this.store.updateMany(d.pending);
-    this.store.stopCapturing();
+    this.store.endStep();
     const { sx, sy } = this.eventPoint(e);
     const wp = this.toWorld(sx, sy);
     if (d.kind === 'pan') this.updateCursor();
     else if (d.kind === 'marquee') this.select(this.selection);
     else if (d.kind === 'create') this.finishCreate(d, wp);
     else if (d.kind === 'connect') this.finishConnect(d, wp);
+    this.dirty = true;
+  }
+
+  /** The system took the pointer over, such as for a touch gesture: keep what was moved so far. */
+  onPointerCancel() {
+    if (!this.drag) return;
+    this.drag = null;
+    this.store.endStep();
     this.dirty = true;
   }
 
