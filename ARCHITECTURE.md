@@ -59,15 +59,17 @@ Two tables per board, in `db/schema.sql`:
 - `board_updates(id bigserial, board_id, data bytea)`: append-only log of binary Yjs updates. The sync server batches what arrives within 40 ms into one merged row (`Persistence.append/flush`).
 - `board_snapshots(board_id, data bytea)`: one compacted document state.
 
-**Load** = the snapshot plus every log row, merged with `Y.mergeUpdates`. Updates are idempotent and commutative, so order and overlap don't matter.
+**Load** = the snapshot plus every log row, merged with `Y.mergeUpdates`. Updates are idempotent and commutative, so order and overlap don't matter. Both tables are read in one SQL statement, so a compaction that commits meanwhile can't hide edits from it.
 
-**Compaction** (`Persistence.compact`) runs once a board has more than `COMPACT_EVERY` (default 300) log rows, and whenever an idle room is unloaded. Inside one transaction it:
+**Compaction** (`Persistence.compact`) runs once a board has gained more than `COMPACT_EVERY` (default 300) log rows since the last one, and whenever an idle room is unloaded. Inside one transaction it:
 1. takes `pg_try_advisory_xact_lock(hashtext(board_id))`, so two sync instances never compact the same board at once;
 2. reads the snapshot and the log rows, loads them into a fresh `Y.Doc` and re-encodes it, which drops garbage-collected history (smaller than a plain merge);
 3. upserts the snapshot and deletes **only the row ids it read**. A row committed concurrently, even with a lower sequence id, is never lost; it is simply folded in next time.
 4. writes an automatic entry into `board_versions` if the last autosave is older than `AUTO_VERSION_MS` (5 minutes).
 
 This keeps loads to one snapshot plus a short tail, which is why a 2,000-object board reaches a fresh browser in about 0.3 s (`tests/e2e`, "2,000 object board").
+
+**When Postgres goes away** (a restart, a move), the services stay up. Dropped connections are replaced on the next query (`openPool`), API requests answer 500 meanwhile, and open boards keep syncing between people. Edits that could not be written wait in the sync server's memory and are retried every second, and a board is never unloaded while it has some. A service that starts while Postgres is away waits up to 5 minutes for it (`waitForDatabase`), because hosts restart a failing service only a limited number of times.
 
 **Version history** stores full encoded states in `board_versions` (autosaves, named saves, and a "Before restore" copy taken before every restore). **Restore** does not rewind the CRDT, which would break every connected replica. Instead `diffToTarget` computes the forward change (create, update, delete) that turns the live board into the old one, and applies it as one tracked action. Everyone receives it as a normal edit, and it can be undone like an AI result.
 
@@ -94,14 +96,16 @@ This is reporting only. What is really sent is still decided by the Yjs handshak
 
 Per-user undo in general is `Y.UndoManager` with `trackedOrigins = {LOCAL}`: it only ever reverts edits made in this browser, never anybody else's.
 
-## How a notification arrives at once
+## How notifications and comments arrive at once
 
 1. `addComment` in the api saves the comment and one `notifications` row for each person mentioned or replied to. It leaves out anyone who can't open the board any more.
 2. It then calls `/internal/notify` with their user ids on **every** sync instance, because their browsers may be connected to any of them. The worker does the same when a critique finishes, and so does marking as read, which clears the badge on a person's other devices.
 3. While someone is signed in, their page keeps a second WebSocket open, `/sync/me/notifications`. Sync holds these by user id (`apps/sync/src/bells.js`) and sends the word `changed` to the right ones.
-4. The browser fetches `GET /api/notifications` and redraws the bell. An open comments panel reloads too, so the comment is there when the notification is clicked.
+4. The browser fetches `GET /api/notifications` and redraws the bell.
 
-The message carries no content, so Postgres stays the only source of the list and the unread count, and a repeated or late message does no harm. A lost message does little: the browser also fetches on every reconnect, and once a minute (every 10 seconds while it has no connection, `apps/web/src/bell.js`).
+Comments use the same call. When one is added, edited, resolved or deleted, `/internal/notify` also carries the board id, and sync tells everyone who has that board open, mentioned or not. This goes over the board's own WebSocket as a message type of ours (`MSG_COMMENTS_CHANGED`) next to the Yjs ones, and the comments panel fetches the list again.
+
+The message carries no content, so Postgres stays the only source of the list and the unread count, and a repeated or late message does no harm. A lost message does little: the browser also fetches on every reconnect, and once a minute (every 10 seconds while it has no connection, `bell.js` and `CommentsPanel.jsx` in `apps/web/src`).
 
 This needed no faster store. Saving a notification through the api and reading it back takes about 20 ms in total. The wait of up to 10 seconds came from the browser only asking every 10 seconds. The bell now changes in about 30 ms on one machine, plus the network's travel time.
 

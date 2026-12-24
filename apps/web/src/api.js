@@ -3,9 +3,28 @@ import { newId } from '@mirro/shared';
 const TOKEN_KEY = 'mirro.token';
 const DEVICE_KEY = 'mirro.device';
 
+/**
+ * Who this tab acts as. Signing in is shared by every tab of the browser, but a ?token=
+ * link counts only in the tab it was opened in: it can't replace someone's own sign-in,
+ * and several people's links can be open side by side. If nobody is signed in, new tabs
+ * use the first link too, so a visitor with only a link can open more of them.
+ */
 export const auth = {
-  get token() { return localStorage.getItem(TOKEN_KEY); },
-  set token(t) { t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY); },
+  get token() { return this.linkToken || localStorage.getItem(TOKEN_KEY); },
+  get linkToken() { return sessionStorage.getItem(TOKEN_KEY); },
+  useLink(token) {
+    sessionStorage.setItem(TOKEN_KEY, token);
+    if (!localStorage.getItem(TOKEN_KEY)) localStorage.setItem(TOKEN_KEY, token);
+  },
+  signIn(token) {
+    sessionStorage.removeItem(TOKEN_KEY);
+    localStorage.setItem(TOKEN_KEY, token);
+  },
+  /** Forget the token in use: the link's if there is one, which uncovers the person's own. */
+  drop() {
+    const { token } = this;
+    for (const store of [sessionStorage, localStorage]) if (store.getItem(TOKEN_KEY) === token) store.removeItem(TOKEN_KEY);
+  },
 };
 
 /** A random id kept in this browser, so the server can tell a user's devices apart. */
@@ -43,16 +62,36 @@ export function syncUrl() {
 }
 
 /** Call a Better Auth endpoint (cookie session). */
-export async function ba(path, body, method = 'POST') {
+export async function ba(path, body, method = 'POST', headers = {}) {
   const res = await fetch(`/api/ba${path}`, {
     method,
     credentials: 'include',
-    headers: body !== undefined ? { 'content-type': 'application/json' } : {},
+    headers: { ...(body !== undefined && { 'content-type': 'application/json' }), ...headers },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.message || data.code || `HTTP ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(data.message || data.code || `HTTP ${res.status}`), { queue: data.queue });
   return data;
+}
+
+/**
+ * Create an account. When many people on one network join at once, the api puts the rest in
+ * line: this keeps asking with the ticket it was given, and reports the place in line.
+ * Resolves to null if `left()` says the person stopped waiting.
+ */
+export async function signUp(body, { onPlace, left }) {
+  let ticket;
+  for (;;) {
+    try {
+      return await ba('/sign-up/email', body, 'POST', ticket && { 'x-queue-ticket': ticket });
+    } catch (e) {
+      if (!e.queue) throw e;
+      ticket = e.queue.ticket;
+      if (!left()) onPlace(e.queue.place);
+      await new Promise((r) => setTimeout(r, e.queue.wait));
+      if (left()) return null;
+    }
+  }
 }
 
 /** Start an OAuth redirect (sign-in or linking) and come back to `back`. */

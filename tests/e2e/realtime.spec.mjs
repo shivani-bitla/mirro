@@ -137,7 +137,7 @@ test('AI result syncs to everyone and Ctrl+Z undoes it for everyone', async ({ b
   const a = await openBoard(browser, s, 'editor');
   const b = await openBoard(browser, s, 'owner');
   const r = await a.page.evaluate(async ({ bid }) => {
-    const res = await fetch(`/api/boards/${bid}/ai/diagram`, { method: 'POST', headers: { authorization: `Bearer ${localStorage.getItem('mirro.token')}`, 'content-type': 'application/json' }, body: JSON.stringify({ prompt: 'architecture of a URL shortener', x: 0, y: 0 }) });
+    const res = await fetch(`/api/boards/${bid}/ai/diagram`, { method: 'POST', headers: { authorization: `Bearer ${sessionStorage.getItem('mirro.token')}`, 'content-type': 'application/json' }, body: JSON.stringify({ prompt: 'architecture of a URL shortener', x: 0, y: 0 }) });
     return res.json();
   }, { bid: s.board_id });
   let job;
@@ -222,6 +222,39 @@ test('a mention reaches the bell at once, on a board and on the home page, and a
   await page.waitForTimeout(500);
   await mention('four');
   await expect(badge).toHaveText('4', { timeout: 1500 });
+  await ctx.close();
+});
+
+test('everyone on a board sees comments change at once, without asking for them over and over', async ({ browser, request }) => {
+  const s = await evalSession(request);
+  const as = (role) => ({ headers: { authorization: `Bearer ${s[`${role}_token`]}` } });
+  const comments = `/api/boards/${s.board_id}/comments`;
+  const say = async (body, parent_id) => (await (await request.post(comments, { ...as('commenter'), data: { body, parent_id } })).json()).comment.id;
+
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  let board, asked = 0; // the page's end of its board connection, and how often it fetches the comments
+  await page.routeWebSocket((url) => url.pathname === `/sync/${s.board_id}`, (ws) => { board = ws; ws.connectToServer(); });
+  page.on('request', (r) => { if (r.url().endsWith(comments)) asked++; });
+  await page.goto(`/#/b/${s.board_id}?token=${s.viewer_token}`); // a viewer nobody mentions
+  await page.waitForFunction(() => window.mirro?.store?.synced);
+  await page.waitForTimeout(500);
+
+  asked = 0;
+  const thread = page.locator('.thread');
+  const id = await say('first');
+  await expect(thread.filter({ hasText: 'first' })).toBeVisible({ timeout: 1500 });
+  await say('a reply', id);
+  await expect(thread.filter({ hasText: 'a reply' })).toBeVisible({ timeout: 1500 });
+  await request.patch(`${comments}/${id}`, { ...as('commenter'), data: { resolved: true } });
+  await expect(thread).toHaveCount(0, { timeout: 1500 });
+  await page.waitForTimeout(6000);
+  expect(asked).toBe(3); // once for each change, and never while nothing happens
+
+  // what was missed while disconnected shows up on reconnecting
+  await board.close();
+  await say('missed');
+  await expect(thread.filter({ hasText: 'missed' })).toBeVisible({ timeout: 5000 });
   await ctx.close();
 });
 

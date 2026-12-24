@@ -7,7 +7,7 @@ An infinite, multiplayer whiteboard for retros, brainstorms and system design se
 - **Sign-in**: email and password, Google, GitHub, Facebook and Microsoft via Better Auth, with several accounts linkable to one user.
 - **Workspaces and roles**: owner, editor, commenter and viewer, enforced on the server (HTTP and WebSocket); invites, and share links that always expire and can be revoked, ending the access of people who joined through them. Owners can't lower their own role; they hand ownership to someone else.
 - **Persistence and history**: snapshot plus incremental-update storage with compaction, autosaved and named versions, restore (itself undoable).
-- **Comments**: threads on objects or the board, @mentions, reply and mention notifications that arrive at once, resolve and reopen.
+- **Comments**: threads on objects or the board, @mentions, reply and mention notifications that arrive at once, resolve and reopen. Everyone on the board sees them at once.
 - **AI facilitator**: cluster, text to diagram, summary with action items, design critique. Runs asynchronously with progress; results land as one CRDT edit that everyone sees and anyone with edit rights can undo.
 - **Extras**: PNG, SVG and PDF export; retro, user journey and system design templates; voice to sticky notes; two sync instances scaled out with Redis pub/sub.
 
@@ -58,7 +58,7 @@ Enabled with `EVAL_HOOKS=1` on the api service.
 
 Send `Authorization: Bearer <token>`. All writes go into the same live CRDT document browsers are connected to, so open boards update instantly.
 
-To open a board in a browser as one of those users: `https://<host>/#/b/<board_id>?token=<token>` (the path form `https://<host>/b/<board_id>?token=<token>` also works). Connectors accept `from` and `to` object ids.
+To open a board in a browser as one of those users: `https://<host>/#/b/<board_id>?token=<token>` (the path form `https://<host>/b/<board_id>?token=<token>` also works). Each token counts only in its own tab, so several roles can be open side by side and nobody's own sign-in is replaced. Connectors accept `from` and `to` object ids.
 
 ## Other API endpoints
 
@@ -80,10 +80,14 @@ node tests/load/eval-load.js 1000 50   # 1,000 concurrent REST writes from sever
 
 | Suite | What it proves |
 |---|---|
+| `tests/e2e/signin.spec.mjs` | A `?token=` link signs in only its own tab and leaves your own sign-in alone, several roles side by side in one browser, and a refresh while the api is down doesn't sign you out. |
 | `tests/e2e/update.spec.mjs` | A tab left open across a deploy, whose old code can no longer connect, loads the new version by itself and sends the edits made while it was stuck. |
+| `tests/e2e/signup-queue.spec.mjs`, `tests/unit/signUpQueue.test.js` | A crowd signing up from one network: 30 go straight in, the rest see their place in line and are let in one after another, in order. |
 | `tests/unit/crdt.test.js` | Field-level merges, same-field convergence, character-level text merge, offline creates, delete vs. edit, AI apply/revert (including keeping later human edits), restore as an undoable forward diff. |
 | `tests/unit/devices.test.js` | What a device is missing: nothing, only the latest changes, or a deletion. |
 | `tests/integration/stack.test.js` | Real Postgres and Redis with **two sync instances**: role matrix, 120 concurrent REST writes visible on both instances, read-only sockets can't write, snapshot compaction and reload, version restore and undo, mentions and reply notifications, async AI jobs, share links and their expiry, ownership handover, removing someone from a workspace, device tracking (offline, stalled, returning and removed devices). |
+| `tests/integration/outage.test.js` | Postgres going away: services wait for it at start, stay up when it drops, and save the edits made meanwhile. |
+| `tests/e2e/loops.spec.mjs` | An open tab stays quiet: the AI panel asks for its jobs every few seconds, and a tab whose access ended stops trying to connect. |
 | `tests/e2e/ownership.spec.mjs` | Handing over a board and a workspace, and removing someone, with the other person's open board following at once. |
 | `tests/e2e/realtime.spec.mjs` | Six real browsers plus 40 REST writers editing one board with no lost edits, concurrent moves and patches, offline edits merging on reconnect, a viewer forging raw CRDT updates, Ctrl+Z on an AI result propagating to other browsers, notifications jumping to their comment, and a 2,000-object board loading in under 2 s with smooth frames. |
 

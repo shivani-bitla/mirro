@@ -1,18 +1,19 @@
 // Integration tests against real Postgres + Redis, with TWO sync instances
 // (to prove cross-instance fan-out), the API and the AI worker, all in-process.
 // Requires DATABASE_URL and REDIS_URL (skipped otherwise).
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import net from 'node:net';
+import { createRequire } from 'node:module';
 import * as Y from 'yjs';
 import WebSocket from 'ws';
 import pg from 'pg';
 import { WebsocketProvider } from 'y-websocket';
-import { listObjects } from '@mirro/shared';
+import { createObject, listObjects } from '@mirro/shared';
 
 const enabled = Boolean(process.env.DATABASE_URL && process.env.REDIS_URL);
 const d = enabled ? describe : describe.skip;
 
-let syncA, syncB, api, worker, base, s;
+let syncA, syncB, api, worker, base, s, Persistence;
 const providers = [];
 
 async function http(method, path, token, body) {
@@ -47,6 +48,7 @@ d('Mirro stack', () => {
     process.env.COMPACT_EVERY = '20';
     const quiet = { info: () => {}, warn: () => {}, error: console.error };
     const { startSync } = await import('../../apps/sync/src/index.js');
+    ({ Persistence } = await import('../../apps/sync/src/persistence.js'));
     syncA = await startSync({ port: 0, log: quiet });
     syncB = await startSync({ port: 0, log: quiet });
     process.env.SYNC_INTERNAL_URLS = `http://127.0.0.1:${syncA.port},http://127.0.0.1:${syncB.port}`;
@@ -101,6 +103,33 @@ d('Mirro stack', () => {
     }).then((r) => r.status);
     const codes = await Promise.all(Array.from({ length: 8 }, (_, i) => tryAs(`192.0.2.${i}`, i)));
     expect(codes).toEqual(Array(8).fill(401));
+  });
+
+  it('lets a group on one network sign up at once, queues the rest, and still limits sign-in there', async () => {
+    // Better Auth only limits in production, so this uses the api's own options with the limit on
+    const { betterAuth } = await import(createRequire(new URL('../../apps/api/src/index.js', import.meta.url)).resolve('better-auth'));
+    const { authOptions } = await import('../../apps/api/src/betterAuth.js');
+    const options = authOptions(api.pool);
+    const auth = betterAuth({ ...options, rateLimit: { ...options.rateLimit, enabled: true } });
+    const post = async (path, body, headers) => {
+      const r = await auth.handler(new Request(`${options.baseURL}/api/ba${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: options.baseURL, 'x-vercel-forwarded-for': '192.0.2.77', ...headers },
+        body: JSON.stringify(body),
+      }));
+      return { status: r.status, ...(await r.json()) };
+    };
+    const people = Array.from({ length: 33 }, (_, i) => ({ name: `Guest ${i}`, email: `guest${i}-${Date.now()}@t.io`, password: 'password12' }));
+    const first = await Promise.all(people.map((p) => post('/sign-up/email', p)));
+    expect(first.filter((r) => r.status === 200)).toHaveLength(30);
+    const line = first.map((r, i) => ({ ...r, person: people[i] })).filter((r) => r.status === 429);
+    expect(line.map((r) => r.queue.place)).toEqual([1, 2, 3]);
+    // everyone in line gets in by asking again with their ticket
+    await Promise.all(line.map((r) => until(async () => (await post('/sign-up/email', r.person, { 'x-queue-ticket': r.queue.ticket })).status === 200)));
+
+    const signIns = await Promise.all(people.slice(0, 12).map(({ email, password }) => post('/sign-in/email', { email, password })));
+    expect(signIns.filter((r) => r.status === 200)).toHaveLength(10);
+    expect(signIns.filter((r) => r.status === 429)).toHaveLength(2);
   });
 
   it('enforces roles on the server', async () => {
@@ -277,11 +306,68 @@ d('Mirro stack', () => {
     await http('POST', `/api/boards/${s.board_id}/versions`, s.owner_token, { label: 'checkpoint' });
     // force both instances to unload the room, then load fresh from Postgres
     await until(() => !syncA.rooms.rooms.has(s.board_id) && !syncB.rooms.rooms.has(s.board_id), 10000);
-    const { rows } = await api.pool.query('SELECT count(*)::int AS n FROM board_updates WHERE board_id = $1', [s.board_id]);
-    expect(rows[0].n).toBe(0); // everything folded into the snapshot
+    // unloading ends with a compaction, which folds everything into the snapshot
+    const logRows = async () => (await api.pool.query('SELECT count(*)::int AS n FROM board_updates WHERE board_id = $1', [s.board_id])).rows[0].n;
+    await until(async () => (await logRows()) === 0);
     const reloaded = (await http('GET', `/api/boards/${s.board_id}/objects`, s.owner_token)).body.objects;
     const key = (a) => JSON.stringify(a.sort((x, y) => x.id.localeCompare(y.id)));
     expect(key(reloaded)).toBe(key(live));
+  });
+
+  it('loads every edit of a board that is being compacted at that moment', async () => {
+    const t = (await http('POST', '/api/eval/session')).body;
+    for (const text of ['one', 'two', 'three']) await http('POST', `/api/boards/${t.board_id}/objects`, t.owner_token, { type: 'sticky', text });
+    await Promise.all([syncA, syncB].map((x) => x.rooms.persistence.flush()));
+    // the worst timing: a compaction commits right after each query that load() makes
+    let turn = Promise.resolve();
+    const pool = {
+      query: (...args) => {
+        turn = turn.then(async () => {
+          const result = await api.pool.query(...args);
+          await new Persistence(api.pool).compact(t.board_id);
+          return result;
+        });
+        return turn;
+      },
+    };
+    const { update, logRows } = await new Persistence(pool).load(t.board_id);
+    const doc = new Y.Doc();
+    if (update) Y.applyUpdate(doc, update);
+    expect(listObjects(doc).map((o) => o.text).sort()).toEqual(['one', 'three', 'two']);
+    expect(logRows).toBeGreaterThan(0);
+    const again = await new Persistence(api.pool).load(t.board_id); // from the snapshot alone
+    expect(again.logRows).toBe(0);
+    Y.applyUpdate(doc, again.update);
+    expect(listObjects(doc)).toHaveLength(3);
+  });
+
+  it('compacts once per COMPACT_EVERY log rows, however busy the board is', async () => {
+    const t = (await http('POST', '/api/eval/session')).body;
+    const { rooms } = syncA;
+    const room = await rooms.get(t.board_id);
+    const compact = vi.spyOn(rooms.persistence, 'compact');
+    try {
+      // ten changes in each batch of 40 ms: they are saved as one row, so they count as one
+      for (let tick = 0; tick < 70; tick++) {
+        for (let i = 0; i < 10; i++) createObject(room.doc, { type: 'sticky', text: `${tick}/${i}` }, { origin: 'rest' });
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      const runs = (await Promise.all(compact.mock.results.map((r) => r.value))).filter(Boolean);
+      expect(runs.length).toBeGreaterThan(0);
+      for (const run of runs) expect(run.rows).toBeGreaterThan(20);
+
+      // one that fails is not tried again on the next edit
+      await until(() => !room.compacting);
+      compact.mockClear().mockResolvedValue(null);
+      room.logRows = 21;
+      for (let i = 0; i < 3; i++) {
+        createObject(room.doc, { type: 'sticky', text: `later ${i}` }, { origin: 'rest' });
+        await new Promise((r) => setTimeout(r, 700));
+      }
+      expect(compact).toHaveBeenCalledTimes(1);
+    } finally {
+      compact.mockRestore();
+    }
   });
 
   it('restores a version and can undo the restore', async () => {
@@ -369,6 +455,37 @@ d('Mirro stack', () => {
     } finally {
       [onA, onB, someoneElse].forEach((ws) => ws.close());
     }
+  });
+
+  it('tells everyone on the board when its comments change, on both sync instances', async () => {
+    const B = `/api/boards/${s.board_id}`;
+    const listen = async (port, boardId, token) => {
+      const c = { told: 0, ...(await connect(port, boardId, token)) };
+      c.p.messageHandlers[4] = () => c.told++;
+      return c;
+    };
+    const ws = (await http('GET', '/api/workspaces', s.owner_token)).body.workspaces[0].id;
+    const [other, closed] = await Promise.all(['Open elsewhere', 'Not open'].map(async (title) =>
+      (await http('POST', '/api/boards', s.owner_token, { workspace_id: ws, title })).body.id));
+    const [onA, onB, elsewhere] = await Promise.all([listen(syncA.port, s.board_id, s.viewer_token), listen(syncB.port, s.board_id, s.editor_token), listen(syncA.port, other, s.owner_token)]);
+    const told = (n) => until(() => onA.told === n && onB.told === n, 1000);
+
+    const c = (await http('POST', `${B}/comments`, s.commenter_token, { body: 'no mention' })).body.comment;
+    await told(1);
+    await http('PATCH', `${B}/comments/${c.id}`, s.commenter_token, { resolved: true });
+    await told(2);
+    await http('DELETE', `${B}/comments/${c.id}`, s.commenter_token);
+    await told(3);
+    // comments the AI leaves arrive the same way, all at once
+    await http('POST', `${B}/ai/critique`, s.commenter_token);
+    await until(() => onA.told === 4 && onB.told === 4);
+    expect(elsewhere.told).toBe(0);
+
+    // telling a board that nobody has open must not load it into memory
+    await http('POST', `/api/boards/${closed}/comments`, s.owner_token, { body: 'anyone here?' });
+    await new Promise((r) => setTimeout(r, 200));
+    expect([syncA, syncB].some((x) => x.rooms.rooms.has(closed))).toBe(false);
+    for (const x of [onA, onB, elsewhere]) x.p.destroy();
   });
 
   it('survives browsers that drop out while their socket is being opened', async () => {

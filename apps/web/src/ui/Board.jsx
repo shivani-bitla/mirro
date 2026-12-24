@@ -1,4 +1,4 @@
-import React, { useEffect, useReducer, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
 import {
   BringToFront, ChevronDown, Circle, Download, Frame, Hand, History, LayoutTemplate, Maximize, MessageSquare, Mic, Minus,
   MousePointer2, MoveUpRight, Plus, Redo2, SendToBack, Share2, Square, StickyNote, Trash2, Type, Undo2, WandSparkles, X,
@@ -45,26 +45,25 @@ export default function Board({ boardId, user, onLogout }) {
   const [share, setShare] = useState(false);
   const [, setTick] = useState(0);
   const [hud, setHud] = useState(null);
-  const [bell, ringBell] = useReducer((n) => n + 1, 0);
 
   useEffect(() => {
-    api(`/boards/${boardId}`).then(setMeta).catch((e) => setError(e.message));
+    api(`/boards/${boardId}`).then(setMeta).catch(setError);
   }, [boardId]);
 
   useEffect(() => {
-    if (!meta) return;
+    if (!meta || error) return; // once the board can't be opened, stop connecting to it
     const s = new BoardStore({ boardId, token: auth.token, user, role: meta.role });
     setStore(s);
     const off = s.on((type) => {
       if (type === 'status') setStatus(s.synced && s.status === 'connected' ? 'live' : s.status);
       if (type === 'undo' || type === 'actions' || type === 'objects') setTick((t) => t + 1);
-      if (type === 'permissions-changed') api(`/boards/${boardId}`).then(setMeta).catch((e) => setError(e.message));
+      if (type === 'permissions-changed') api(`/boards/${boardId}`).then(setMeta).catch(setError);
     });
     const onAw = () => setPeers(s.peers());
     s.awareness.on('change', onAw);
     const stopWatching = reloadWhenStale(() => s.synced && s.status === 'connected');
     return () => { stopWatching(); off(); s.awareness.off('change', onAw); s.destroy(); setStore(null); };
-  }, [meta?.role, boardId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [meta?.role, boardId, error]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!store) return;
@@ -148,7 +147,7 @@ export default function Board({ boardId, user, onLogout }) {
   const onFocusObject = useCallback((id) => ctlRef.current?.focusObject(id), []);
   const onCounts = useCallback((m) => ctlRef.current?.setCommentCounts(m), []);
 
-  if (error) return <div className="center"><h1>This board can't be opened</h1><p className="muted">{error}</p><a className="button" href="#/">Back to all boards</a></div>;
+  if (error) return <div className="center"><h1>This board can't be opened</h1><p className="muted">{error.message}{error.status === 404 && `. You're signed in as ${user.name}; if it belongs to another account, sign in with that one.`}</p><a className="button" href="#/">Back to all boards</a></div>;
   if (!meta) return <div className="center muted">Opening board…</div>;
 
   const goToPeer = (p) => {
@@ -196,7 +195,7 @@ export default function Board({ boardId, user, onLogout }) {
           )}
         </Menu>
         {meta.role === 'owner' && <button className="primary" onClick={() => setShare(true)}><Share2 size={16} />Share</button>}
-        <Notifications onChange={ringBell} />
+        <Notifications />
         <AccountMenu user={user} onLogout={onLogout} />
       </header>
 
@@ -268,7 +267,7 @@ export default function Board({ boardId, user, onLogout }) {
             <div className="spacer" />
             <button className="icon-btn" aria-label="Close panel" title="Close panel" onClick={() => setPanel(null)}><X size={18} /></button>
           </div>
-          {store && <CommentsPanel hidden={panel !== 'comments'} boardId={boardId} role={meta.role} me={user} selection={ui.selection} store={store} onFocus={onFocusObject} onCounts={onCounts} bell={bell} />}
+          {store && <CommentsPanel hidden={panel !== 'comments'} boardId={boardId} role={meta.role} me={user} selection={ui.selection} store={store} onFocus={onFocusObject} onCounts={onCounts} />}
           {store && panel === 'ai' && <AIPanel boardId={boardId} role={meta.role} store={store} ctlRef={ctlRef} selection={ui.selection} />}
           {store && panel === 'history' && <HistoryPanel boardId={boardId} role={meta.role} />}
         </aside>
