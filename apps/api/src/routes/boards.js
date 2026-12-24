@@ -1,6 +1,6 @@
 import express from 'express';
 import crypto from 'node:crypto';
-import { ROLES, resolveRole, roleAtLeast, roleOnBoard } from '@mirro/shared';
+import { ROLES, canEdit, resolveRole, roleAtLeast, roleOnBoard } from '@mirro/shared';
 import { wrap, HttpError, id, requireBoardRole, sync, disconnectUser } from '../lib.js';
 import { createWorkspace } from './auth.js';
 
@@ -12,7 +12,9 @@ export async function createBoard(pool, { workspaceId, userId, title }) {
 }
 
 async function workspaceRole(pool, wid, uid) {
-  const { rows } = await pool.query('SELECT role FROM workspace_members WHERE workspace_id = $1 AND user_id = $2', [wid, uid]);
+  const { rows } = await pool.query(
+    `SELECT wm.role FROM workspace_members wm JOIN workspaces w ON w.id = wm.workspace_id
+     WHERE w.id = $1 AND wm.user_id = $2 AND w.deleted_at IS NULL`, [wid, uid]);
   return rows[0]?.role || null;
 }
 
@@ -58,8 +60,8 @@ export default function boardRoutes(pool) {
   // ---- workspaces ----
   r.get('/workspaces', wrap(async (req, res) => {
     const { rows } = await pool.query(
-      `SELECT w.id, w.name, wm.role FROM workspaces w JOIN workspace_members wm ON wm.workspace_id = w.id
-       WHERE wm.user_id = $1 ORDER BY w.created_at`, [req.user.id]);
+      `SELECT w.id, w.name, w.editors_can_create, wm.role FROM workspaces w JOIN workspace_members wm ON wm.workspace_id = w.id
+       WHERE wm.user_id = $1 AND w.deleted_at IS NULL ORDER BY w.created_at`, [req.user.id]);
     res.json({ workspaces: rows });
   }));
 
@@ -67,6 +69,30 @@ export default function boardRoutes(pool) {
     const name = String(req.body?.name || 'New workspace').slice(0, 80);
     const wid = await createWorkspace(pool, req.user.id, name);
     res.status(201).json({ id: wid, name, role: 'owner' });
+  }));
+
+  // settings, for owners
+  r.patch('/workspaces/:wid', wrap(async (req, res) => {
+    const { wid } = req.params;
+    if ((await workspaceRole(pool, wid, req.user.id)) !== 'owner') throw new HttpError(403, 'forbidden', 'Only workspace owners can change its settings');
+    const { editors_can_create: editorsCanCreate } = req.body || {};
+    if (typeof editorsCanCreate !== 'boolean') throw new HttpError(400, 'invalid_setting', 'editors_can_create must be true or false');
+    await pool.query('UPDATE workspaces SET editors_can_create = $2 WHERE id = $1', [wid, editorsCanCreate]);
+    res.json({ ok: true, editors_can_create: editorsCanCreate });
+  }));
+
+  // Takes every board in it along. Rows are only marked, with the same time on each, so a mistake can be undone in the database.
+  r.delete('/workspaces/:wid', wrap(async (req, res) => {
+    const { wid } = req.params;
+    if ((await workspaceRole(pool, wid, req.user.id)) !== 'owner') throw new HttpError(403, 'forbidden', 'Only workspace owners can delete it');
+    const { rows } = await pool.query(
+      `WITH gone AS (UPDATE workspaces SET deleted_at = now() WHERE id = $1),
+         boards_gone AS (UPDATE boards SET deleted_at = now() WHERE workspace_id = $1 AND deleted_at IS NULL)
+       SELECT user_id FROM workspace_members WHERE workspace_id = $1
+       UNION
+       SELECT a.user_id FROM board_access a JOIN boards b ON b.id = a.board_id WHERE b.workspace_id = $1`, [wid]);
+    for (const m of rows) disconnectUser(m.user_id);
+    res.json({ ok: true });
   }));
 
   r.get('/workspaces/:wid/members', wrap(async (req, res) => {
@@ -142,7 +168,11 @@ export default function boardRoutes(pool) {
   r.post('/boards', wrap(async (req, res) => {
     const { workspace_id: wid, title = 'Untitled board' } = req.body || {};
     const role = await workspaceRole(pool, wid, req.user.id);
-    if (!role || !roleAtLeast(role, 'editor')) throw new HttpError(403, 'forbidden', 'You cannot create boards in this workspace');
+    if (!canEdit(role)) throw new HttpError(403, 'forbidden', 'You cannot create boards in this workspace');
+    if (role !== 'owner') {
+      const { rows } = await pool.query('SELECT editors_can_create FROM workspaces WHERE id = $1', [wid]);
+      if (!rows[0].editors_can_create) throw new HttpError(403, 'only_owners_create', 'Only owners can create boards in this workspace');
+    }
     const bid = await createBoard(pool, { workspaceId: wid, userId: req.user.id, title: String(title).slice(0, 120) });
     res.status(201).json({ id: bid, title });
   }));

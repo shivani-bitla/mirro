@@ -54,6 +54,8 @@ button.primary:hover:not(:disabled) { background: var(--accent-dark); border-col
 button.large { height: 44px; font-size: 15px; }
 button.link { height: auto; padding: 2px 0; gap: 4px; border: 0; background: none; color: var(--accent); }
 button.link:hover:not(:disabled) { background: none; text-decoration: underline; text-underline-offset: 3px; }
+button.danger { color: var(--danger); border-color: currentColor; }
+button.danger:hover:not(:disabled) { background: var(--danger-soft); }
 button.icon-btn { width: 36px; padding: 0; border: 0; background: none; position: relative; color: var(--muted); }
 button.icon-btn:hover { background: var(--hover); color: var(--ink); }
 button.avatar-btn { height: auto; padding: 0; border: 0; border-radius: 50%; background: none; }
@@ -177,6 +179,10 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var
 .empty { margin-top: 24px; padding: 72px 24px; display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-1); }
 .empty button { margin-top: 10px; }
 .members { max-width: 720px; margin-top: 24px; padding: 20px 24px; background: var(--surface); border-radius: var(--radius-lg); box-shadow: var(--shadow-1); display: flex; flex-direction: column; gap: 14px; }
+.settings > div { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.settings > div + div { padding-top: 18px; border-top: 1px solid var(--line); }
+.settings label { font-weight: 620; }
+.settings select, .settings button { margin-top: 6px; }
 
 /* ---------- account ---------- */
 .account-page { min-height: 100%; }
@@ -335,6 +341,7 @@ label.switch { white-space: nowrap; cursor: pointer; }
   .people:not(.links) li:has(.link) .avatar { margin-left: -46px; }
   .people:not(.links) li:has(.link) .who { flex-basis: 100%; }
   .people:not(.links) li select { width: 134px; margin: 0 -6px 0 -12px; }
+  .people:not(.links) li select:has(option[value=""]:checked) { width: auto; } /* "Can view (workspace)" is longer */
   .status { font-size: 0; gap: 0; }
   .avatars { display: none; }
   .topbar { gap: 4px; padding: 0 8px; }

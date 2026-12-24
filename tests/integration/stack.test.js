@@ -707,6 +707,64 @@ d('Mirro stack', () => {
     } finally { await pool.end(); }
   });
 
+  it('owners choose whether editors can create boards', async () => {
+    const t = (await http('POST', '/api/eval/session')).body;
+    const wid = (await http('GET', `/api/boards/${t.board_id}`, t.owner_token)).body.board.workspace_id;
+    const W = `/api/workspaces/${wid}`;
+    const person = async (role) => {
+      const { token, user } = (await http('POST', '/api/auth/register', null, { email: `${role}${Date.now()}@t.io`, password: 'secret12', name: role })).body;
+      await http('POST', `${W}/members`, t.owner_token, { email: user.email, role });
+      return token;
+    };
+    const [editor, commenter, second] = await Promise.all(['editor', 'commenter', 'owner'].map(person)); // a workspace can have more than one owner
+    const create = async (token) => { const r = await http('POST', '/api/boards', token, { workspace_id: wid, title: 'New' }); return r.body.error || r.status; };
+    const allow = (token, value) => http('PATCH', W, token, { editors_can_create: value });
+    const setting = async (token) => (await http('GET', '/api/workspaces', token)).body.workspaces.find((w) => w.id === wid).editors_can_create;
+
+    expect(await setting(editor)).toBe(true); // unless an owner says otherwise
+    expect([await create(second), await create(editor), await create(commenter)]).toEqual([201, 201, 'forbidden']);
+    expect((await allow(editor, false)).status).toBe(403);
+    for (const bad of [undefined, null, 'no', 0]) expect((await allow(t.owner_token, bad)).status).toBe(400);
+    expect((await allow(second, false)).status).toBe(200);
+    expect(await setting(editor)).toBe(false);
+    expect([await create(t.owner_token), await create(second), await create(editor), await create(commenter)]).toEqual([201, 201, 'only_owners_create', 'forbidden']);
+    await allow(t.owner_token, true);
+    expect(await create(editor)).toBe(201);
+  });
+
+  it('only owners can delete a workspace, and its boards close for everyone', async () => {
+    const t = (await http('POST', '/api/eval/session')).body;
+    const B = `/api/boards/${t.board_id}`;
+    const wid = (await http('GET', B, t.owner_token)).body.board.workspace_id;
+    const W = `/api/workspaces/${wid}`;
+    const kept = (await http('POST', '/api/workspaces', t.owner_token, { name: 'Another one' })).body.id;
+    const keptBoard = (await http('POST', '/api/boards', t.owner_token, { workspace_id: kept, title: 'Stays' })).body.id;
+    const { token: member, user } = (await http('POST', '/api/auth/register', null, { email: `member${Date.now()}@t.io`, password: 'secret12', name: 'Member' })).body;
+    await http('POST', `${W}/members`, t.owner_token, { email: user.email, role: 'editor' });
+    const link = (await http('POST', `${B}/share-links`, t.owner_token, { role: 'viewer' })).body.token;
+
+    // the eval editor was invited to the board only
+    for (const token of [member, t.editor_token]) expect((await http('DELETE', W, token)).status).toBe(403);
+    const open = [await connect(syncA.port, t.board_id, member), await connect(syncB.port, t.board_id, t.editor_token)];
+    const conns = () => [syncA, syncB].flatMap((x) => [...(x.rooms.rooms.get(t.board_id)?.conns.values() || [])]);
+    expect(conns()).toHaveLength(2);
+    expect((await http('DELETE', W, t.owner_token)).status).toBe(200);
+    await until(() => conns().length === 0);
+    await new Promise((r) => setTimeout(r, 1000)); // they try to reconnect, and are refused
+    expect(conns()).toHaveLength(0);
+    open.forEach(({ p }) => p.destroy());
+
+    for (const token of [t.owner_token, member, t.editor_token]) {
+      for (const path of [B, `${B}/objects`, `${W}/boards`, `${W}/members`]) expect((await http('GET', path, token)).status, path).toBe(404);
+    }
+    expect((await http('POST', `/api/share/${link}/join`, member)).status).toBe(404);
+    expect((await http('POST', '/api/boards', t.owner_token, { workspace_id: wid })).status).toBe(403);
+    expect((await http('DELETE', W, t.owner_token)).status).toBe(403);
+    expect((await http('GET', '/api/workspaces', t.owner_token)).body.workspaces.map((w) => w.id)).not.toContain(wid);
+    expect((await http('GET', '/api/boards', t.editor_token)).body.boards).toEqual([]);
+    expect((await http('GET', `/api/boards/${keptBoard}`, t.owner_token)).body.role).toBe('owner');
+  });
+
   it('tracks devices on both sync instances and what still has to be pushed to each', async () => {
     const t = (await http('POST', '/api/eval/session')).body;
     const B = `/api/boards/${t.board_id}`;

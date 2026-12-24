@@ -16,6 +16,9 @@ CREATE TABLE IF NOT EXISTS workspaces (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS editors_can_create BOOLEAN NOT NULL DEFAULT TRUE; -- boards; owners always can
+ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+
 CREATE TABLE IF NOT EXISTS workspace_members (
   workspace_id TEXT REFERENCES workspaces(id) ON DELETE CASCADE,
   user_id TEXT REFERENCES users(id) ON DELETE CASCADE,

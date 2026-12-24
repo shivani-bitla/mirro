@@ -7,10 +7,17 @@ import AccountMenu from './AccountMenu.jsx';
 import BoardThumb from './BoardThumb.jsx';
 import { Avatar, RoleSelect, plural, roleLabel, timeAgo } from './kit.jsx';
 import { Logo } from './icons.jsx';
-import { askConfirm, askText } from './overlays.jsx';
+import { askConfirm, askText, toast } from './overlays.jsx';
+
+/** "Maya Rao is the owner." or "Maya Rao and Ravi Shah are the owners." */
+function owners(members) {
+  const names = members.filter((m) => m.role === 'owner').map((m) => m.name);
+  return names.length ? `${new Intl.ListFormat('en-GB').format(names)} ${names.length === 1 ? 'is the owner' : 'are the owners'}.` : '';
+}
 
 export default function Home({ user, onLogout }) {
   const [workspaces, setWorkspaces] = useState([]);
+  const [loaded, setLoaded] = useState(false);
   const [wid, setWid] = useState(null);
   const [boards, setBoards] = useState(null);
   const [shared, setShared] = useState([]);
@@ -22,26 +29,34 @@ export default function Home({ user, onLogout }) {
   const load = useCallback(async () => {
     const { workspaces } = await api('/workspaces');
     setWorkspaces(workspaces);
+    setLoaded(true);
     setWid((w) => w || workspaces[0]?.id || null);
     const { boards } = await api('/boards');
     setShared(boards.filter((b) => !workspaces.some((w) => w.id === b.workspace_id)));
   }, []);
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
-    if (!wid) return;
     setBoards(null);
     setMsg(null);
-    api(`/workspaces/${wid}/boards`).then((r) => setBoards(r.boards));
-    api(`/workspaces/${wid}/members`).then((r) => setMembers(r.members));
+    if (!wid) { setMembers([]); return; }
+    let current = true; // a late answer about the workspace open before must not show up in this one
+    api(`/workspaces/${wid}/boards`).then((r) => current && setBoards(r.boards));
+    api(`/workspaces/${wid}/members`).then((r) => current && setMembers(r.members));
+    return () => { current = false; };
   }, [wid]);
 
   const ws = workspaces.find((w) => w.id === wid);
-  const canCreate = ws && ['owner', 'editor'].includes(ws.role);
+  const isOwner = ws?.role === 'owner';
+  const canCreate = isOwner || (ws?.role === 'editor' && ws.editors_can_create !== false);
+  const shownTab = tab === 'settings' && !isOwner ? 'boards' : tab;
+  const openTab = (t) => { setMsg(null); setTab(t); };
   const newBoard = async () => {
     const title = await askText({ title: 'New board', label: 'Board name', value: 'Untitled board', action: 'Create board' });
     if (!title) return;
-    const { id } = await api('/boards', { method: 'POST', body: { workspace_id: wid, title } });
-    go(`/b/${id}`);
+    try {
+      const { id } = await api('/boards', { method: 'POST', body: { workspace_id: wid, title } });
+      go(`/b/${id}`);
+    } catch (e) { toast(e.message); load(); }
   };
   const newWorkspace = async () => {
     const name = await askText({ title: 'New workspace', label: 'Workspace name', action: 'Create workspace' });
@@ -86,6 +101,31 @@ export default function Home({ user, onLogout }) {
       api(`/workspaces/${wid}/members`).then((r) => setMembers(r.members));
     } catch (e) { setMsg({ text: e.message, bad: true }); }
   };
+  const setEditorsCanCreate = async (allowed) => {
+    try {
+      await api(`/workspaces/${wid}`, { method: 'PATCH', body: { editors_can_create: allowed } });
+      setMsg({ text: allowed ? 'Saved. Owners and editors can create boards.' : 'Saved. Only owners can create boards.' });
+      load();
+    } catch (e) { setMsg({ text: e.message, bad: true }); }
+  };
+  const deleteWorkspace = async () => {
+    const n = boards?.length;
+    const typed = await askText({
+      title: `Delete ${ws.name}?`,
+      body: `This deletes the workspace${n ? ` and ${n === 1 ? 'its board' : `its ${n} boards`}` : ''} for everyone, including people invited to a single board. You can't undo this in Mirro.`,
+      label: `Type "${ws.name}" to confirm`,
+      action: 'Delete workspace',
+    });
+    if (typed === null) return;
+    if (typed.trim() !== ws.name.trim()) { setMsg({ text: "The name didn't match, so nothing was deleted.", bad: true }); return; }
+    try {
+      await api(`/workspaces/${wid}`, { method: 'DELETE' });
+      toast(`${ws.name} was deleted.`);
+      setTab('boards');
+      setWid(null);
+      load();
+    } catch (e) { setMsg({ text: e.message, bad: true }); }
+  };
 
   return (
     <div className="home">
@@ -113,18 +153,26 @@ export default function Home({ user, onLogout }) {
           <Notifications />
           {canCreate && <button className="primary" onClick={newBoard}><Plus size={16} />New board</button>}
         </header>
-        <div className="tabs" role="tablist">
-          <button role="tab" aria-selected={tab === 'boards'} onClick={() => setTab('boards')}>Boards <span className="count">{boards?.length ?? ''}</span></button>
-          <button role="tab" aria-selected={tab === 'members'} onClick={() => setTab('members')}>Members <span className="count">{members.length || ''}</span></button>
-        </div>
+        {loaded && !workspaces.length && (
+          <div className="empty">
+            <h2>You have no workspace</h2>
+            <p className="muted">A workspace holds your boards and the people you share them with.</p>
+            <button className="primary" onClick={newWorkspace}><Plus size={16} />New workspace</button>
+          </div>
+        )}
+        {ws && <div className="tabs" role="tablist">
+          <button role="tab" aria-selected={shownTab === 'boards'} onClick={() => openTab('boards')}>Boards <span className="count">{boards?.length ?? ''}</span></button>
+          <button role="tab" aria-selected={shownTab === 'members'} onClick={() => openTab('members')}>Members <span className="count">{members.length || ''}</span></button>
+          {isOwner && <button role="tab" aria-selected={shownTab === 'settings'} onClick={() => openTab('settings')}>Settings</button>}
+        </div>}
 
-        {tab === 'boards' && (
+        {shownTab === 'boards' && (
           <>
             {boards?.length > 0 && <div className="grid">{boards.map((b) => <BoardCard key={b.id} board={b} detail={`Edited ${timeAgo(b.updated_at)}`} />)}</div>}
             {boards?.length === 0 && (
               <div className="empty">
                 <h2>No boards here yet</h2>
-                <p className="muted">{canCreate ? 'Create one, then start from a retro, user journey or system design template.' : 'Boards that people create in this workspace will show up here.'}</p>
+                <p className="muted">{canCreate ? 'Create one, then start from a retro, user journey or system design template.' : ws?.editors_can_create === false ? 'Only owners can create boards in this workspace. They will show up here.' : 'Boards that people create in this workspace will show up here.'}</p>
                 {canCreate && <button className="primary" onClick={newBoard}><Plus size={16} />New board</button>}
               </div>
             )}
@@ -137,9 +185,9 @@ export default function Home({ user, onLogout }) {
           </>
         )}
 
-        {tab === 'members' && ws && (
+        {shownTab === 'members' && ws && (
           <section className="members">
-            {ws.role === 'owner' && (
+            {isOwner && (
               <form className="invite" onSubmit={addMember}>
                 <input type="email" aria-label="Email address" placeholder="teammate@company.com" value={invite.email} onChange={(e) => setInvite({ ...invite, email: e.target.value })} required />
                 <RoleSelect value={invite.role} onChange={(role) => setInvite({ ...invite, role })} />
@@ -154,7 +202,7 @@ export default function Home({ user, onLogout }) {
                   <Avatar id={m.id} name={m.name} size={34} />
                   <span className="who"><b>{m.name}{m.id === user.id ? ' (you)' : ''}</b><span className="muted small">{m.email || `@${m.handle}`}</span></span>
                   <span className="muted">{roleLabel(m.role)}</span>
-                  {ws.role === 'owner' && m.id !== user.id && (
+                  {isOwner && m.id !== user.id && (
                     <>
                       <button type="button" className="link" aria-label={`Hand this workspace to ${m.name}`} onClick={() => handOver(m)}>Hand over</button>
                       <button type="button" className="link" aria-label={`Remove ${m.name}`} onClick={() => removeMember(m)}>Remove</button>
@@ -163,6 +211,30 @@ export default function Home({ user, onLogout }) {
                 </li>
               ))}
             </ul>
+          </section>
+        )}
+
+        {shownTab === 'settings' && (
+          <section className="members settings">
+            {msg && <p className={msg.bad ? 'error' : 'note'}>{msg.text}</p>}
+            <div>
+              <label htmlFor="who-creates">Who can create boards</label>
+              <p className="muted">Boards that already exist stay as they are.</p>
+              <select id="who-creates" value={ws.editors_can_create === false ? 'owners' : 'editors'} onChange={(e) => setEditorsCanCreate(e.target.value === 'editors')}>
+                <option value="editors">Owners and editors</option>
+                <option value="owners">Only owners</option>
+              </select>
+            </div>
+            <div>
+              <h3>Ownership</h3>
+              <p className="muted">{owners(members)} To give the workspace to someone else, press Hand over next to their name in Members.</p>
+              <button type="button" onClick={() => openTab('members')}>Open Members</button>
+            </div>
+            <div>
+              <h3>Delete this workspace</h3>
+              <p className="muted">Deletes it and every board in it, for everyone. Only owners can do this.</p>
+              <button type="button" className="danger" onClick={deleteWorkspace}>Delete workspace</button>
+            </div>
           </section>
         )}
       </main>
