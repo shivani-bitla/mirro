@@ -3,7 +3,7 @@
 // smooth on 2,000+ object boards.
 import { ACCENT, INK, LINE_STROKE, NOTE, SHAPE_STROKE, ZONE } from '@mirro/shared';
 import { connectorPoints, intersects, rectOf } from './geometry.js';
-import { TEXT_PAD, textStyle } from './textStyle.js';
+import { DEFAULT_SIZE, TEXT_PAD, textStyle } from './textStyle.js';
 
 // The font ships with the app, so text wraps at the same words on every computer.
 const FONT_NAME = '"Geist Variable"';
@@ -50,10 +50,18 @@ function wrap(text, maxW, font) {
   return lines;
 }
 
+/** The text as it is drawn. Capitals are only a style: the object keeps the text as it was typed. */
+const shownText = (o, { caps }) => (caps ? (o.text || '').toUpperCase() : o.text || '');
+
+function longestWord(text, font) {
+  measureCtx.font = font;
+  return Math.max(...text.split(/\s+/).map((word) => measureCtx.measureText(word).width));
+}
+
 /** Wrap text into the box, shrinking the font for notes and shapes until it fits. */
 export function layoutText(o) {
-  const text = o.text || '';
   const style = textStyle(o);
+  const text = shownText(o, style);
   const key = `${o.type}|${o.w}|${o.h}|${fontOf(style, style.size)}|${text}`;
   let hit = textCache.get(o.id);
   if (hit && hit.key === key) return hit;
@@ -62,7 +70,9 @@ export function layoutText(o) {
   let { size } = style;
   let lines = wrap(text, maxW, fontOf(style, size));
   if (o.type !== 'text') {
-    while (size > 9 && lines.length * size * LINE > o.h - pad * 2) {
+    // text made larger than usual also shrinks rather than cut a word in two
+    const cutsWord = () => size > DEFAULT_SIZE[o.type] && longestWord(text, fontOf(style, size)) > maxW;
+    while (size > 9 && (lines.length * size * LINE > o.h - pad * 2 || cutsWord())) {
       size -= 1;
       lines = wrap(text, maxW, fontOf(style, size));
     }
@@ -76,11 +86,10 @@ export function layoutText(o) {
 export function textBox(o) {
   const style = textStyle(o);
   const font = fontOf(style, style.size);
+  const text = shownText(o, style);
   const pad = TEXT_PAD.text * 2;
-  measureCtx.font = font;
-  const longest = Math.max(...(o.text || '').split(/\s+/).map((word) => measureCtx.measureText(word).width));
-  const w = Math.max(o.w, Math.min(1200, Math.ceil(longest) + pad));
-  return { w, h: Math.ceil(wrap(o.text || '', w - pad, font).length * style.size * LINE + pad) };
+  const w = Math.max(o.w, Math.min(1200, Math.ceil(longestWord(text, font)) + pad));
+  return { w, h: Math.ceil(wrap(text, w - pad, font).length * style.size * LINE + pad) };
 }
 
 /** How tall a text object has to be to show all of its text. */

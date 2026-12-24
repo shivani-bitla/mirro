@@ -3,7 +3,7 @@
 An infinite, multiplayer whiteboard for retros, brainstorms and system design sessions. Many people edit at once without conflicts, offline edits merge cleanly, and an AI facilitator clusters sticky notes into themes, turns text into diagrams, summarises the board and critiques system designs.
 
 - **Realtime and offline**: Yjs CRDT over WebSockets, live cursors and selections, IndexedDB offline cache, reconnect and merge.
-- **Canvas**: infinite pan and zoom; sticky notes, rectangles, ellipses, text, connectors and frames; select, multi-select, move, resize, copy/paste, z-order, colours; a floating bar for text size, bold, italic, underline, alignment and colour; per-user undo and redo.
+- **Canvas**: infinite pan and zoom; sticky notes, rectangles, ellipses, text, connectors and frames; select, multi-select, move, resize, copy/paste, z-order, colours; a floating bar with Apple Pages' text styles (Title, Heading, Body and so on), text size, bold, italic, underline, alignment and colour; per-user undo and redo.
 - **Sign-in**: email and password, Google, GitHub, Facebook and Microsoft via Better Auth, with several accounts linkable to one user.
 - **Workspaces and roles**: owner, editor, commenter and viewer, enforced on the server (HTTP and WebSocket); a role set on a single board counts there instead of the workspace role; invites, and share links that always expire and can be revoked, ending the access of people who joined through them. Owners can't lower their own role; they hand ownership to someone else. There can be up to 3; they choose whether editors can create boards, and one of them, the admin owner, can delete the workspace.
 - **Persistence and history**: snapshot plus incremental-update storage with compaction, autosaved and named versions, restore (itself undoable).
@@ -58,7 +58,7 @@ Enabled with `EVAL_HOOKS=1` on the api service.
 
 Send `Authorization: Bearer <token>`. All writes go into the same live CRDT document browsers are connected to, so open boards update instantly.
 
-To open a board in a browser as one of those users: `https://<host>/#/b/<board_id>?token=<token>` (the path form `https://<host>/b/<board_id>?token=<token>` also works). Each token counts only in its own tab, so several roles can be open side by side and nobody's own sign-in is replaced. Connectors accept `from` and `to` object ids. Text styles are optional fields: `fontSize`, `bold`, `italic`, `underline` (true or false), `align` (`left`, `center`, `right`) and `color`. They are absent until someone sets them, and `text` is always a plain string.
+To open a board in a browser as one of those users: `https://<host>/#/b/<board_id>?token=<token>` (the path form `https://<host>/b/<board_id>?token=<token>` also works). Each token counts only in its own tab, so several roles can be open side by side and nobody's own sign-in is replaced. Connectors accept `from` and `to` object ids. Text styles are optional fields: `fontSize`, `bold`, `italic`, `underline`, `caps` (true or false), `align` (`left`, `center`, `right`) and `color`. They are absent until someone sets them (shapes and text added on the board start with `fontSize` 22), and `text` is always a plain string.
 
 ## Other API endpoints
 
@@ -95,7 +95,7 @@ node tests/load/eval-load.js 1000 50   # 1,000 concurrent REST writes from sever
 | `tests/e2e/board-role.spec.mjs` | An owner making a workspace editor a viewer on one board in the Share dialog, and back, with that person's open board following. |
 | `tests/e2e/ownership.spec.mjs` | Handing over a board and a workspace, and removing someone, with the other person's open board following at once. The limit of 3 owners, and what the others can't do to the admin owner. |
 | `tests/e2e/realtime.spec.mjs` | Six real browsers plus 40 REST writers editing one board with no lost edits, concurrent moves and patches, offline edits merging on reconnect, a viewer forging raw CRDT updates, Ctrl+Z on an AI result propagating to other browsers, notifications jumping to their comment, and a 2,000-object board loading in under 2 s with smooth frames. |
-| `tests/e2e/text-styles.spec.mjs` | Text styles reaching another browser and the API, undo one style at a time and while typing, nothing for viewers and commenters, version restore, copies and SVG export, and the bar staying on screen at every edge, zoom level and on a phone. |
+| `tests/e2e/text-styles.spec.mjs` | Text styles reaching another browser and the API, undo one style at a time and while typing, the named styles, nothing for viewers and commenters, version restore, copies and SVG export, and the bar staying on screen at every edge, zoom level and on a phone. |
 | `tests/e2e/voice.spec.mjs` | Voice typing with a simulated speech service: new notes and shapes, text inside objects, comments, the AI prompt and dialogs, one microphone at a time, undo by sentence, and what happens when it is refused, silent or missing. |
 
 CI runs all of them on every push (`.github/workflows/ci.yml`).
