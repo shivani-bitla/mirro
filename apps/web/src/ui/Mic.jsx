@@ -92,6 +92,7 @@ export function useBoardVoice(store, ctlRef, ui) {
     startVoice(addTo(ctl));
   };
   useEffect(() => (store ? offerMic('board', () => press.current()) : undefined), [store]);
+  useEffect(() => (ui.editor ? offerMic(ui.editor, () => press.current()) : undefined), [ui.editor]); // Alt+M while typing
 
   const label = !voiceSupported ? 'Voice needs Chrome or Safari'
     : on ? 'Stop listening' : one ? `Speak into this ${NAMES[one.type]}` : 'Voice to sticky notes and shapes';
