@@ -1,10 +1,11 @@
 // Imperative canvas controller: camera, tools, pointer/keyboard interaction,
 // text editing overlay, and the render loop. React only renders chrome around it.
-import { drawCommentCounts, drawScene, drawGrid, drawObject, FONT, layoutText, onFontsLoaded, textBox } from './render.js';
+import { drawCommentCounts, drawScene, drawGrid, drawObject, FONT, layoutText, onFontsLoaded, textBox, textHeight } from './render.js';
 import { connectorPoints, distToSegment, intersects, contains, boundsOf, rectOf } from './geometry.js';
 import { hasTextStyle, TEXT_PAD, textStyle } from './textStyle.js';
 import { ACCENT, DEFAULTS, NOTE } from '@mirro/shared';
 import { askText } from '../ui/overlays.jsx';
+import { endVoice, speakInto } from '../ui/voice.js';
 
 const HANDLE = 9; // px
 const MIN_ZOOM = 0.03, MAX_ZOOM = 6;
@@ -45,6 +46,7 @@ export class CanvasController {
     this.bind(canvas, 'pointerdown', this.onPointerDown);
     this.bind(window, 'pointermove', this.onPointerMove);
     this.bind(window, 'pointerup', this.onPointerUp);
+    this.bind(window, 'pointercancel', this.onPointerCancel);
     this.bind(canvas, 'pointerleave', () => store.setCursor(null));
     this.bind(canvas, 'wheel', this.onWheel, { passive: false });
     this.bind(canvas, 'dblclick', this.onDblClick);
@@ -84,11 +86,12 @@ export class CanvasController {
     this.bindings.forEach((u) => u());
     this.unsub();
     this.offFonts();
+    if (this.editor) endVoice(this.editor);
     this.editor?.remove();
   }
 
   emitChange() {
-    this.onChange({ selection: [...this.selection], tool: this.tool, zoom: this.cam.zoom });
+    this.onChange({ selection: [...this.selection], tool: this.tool, zoom: this.cam.zoom, editor: this.editor || null, micSpot: this.micSpot() });
   }
 
   // ---------- coordinates ----------
@@ -175,6 +178,27 @@ export class CanvasController {
     this.camChanged();
   }
 
+  /** The first gap near the middle of the screen that holds a w by h object, for things nobody placed by hand. */
+  freeSpot(w, h, gap = 20) {
+    const v = this.viewRect(), c = this.viewCenter();
+    const cols = Math.max(1, Math.min(3, Math.floor(v.w / (w + gap))));
+    const taken = this.store.list().filter((o) => o.type !== 'connector' && o.type !== 'frame').map(rectOf);
+    const x0 = c.x - (cols * (w + gap) - gap) / 2, y0 = c.y - h - gap / 2;
+    for (let i = 0; ; i++) {
+      const box = { x: Math.round(x0 + (i % cols) * (w + gap)), y: Math.round(y0 + Math.floor(i / cols) * (h + gap)), w, h };
+      if (!taken.some((r) => intersects(box, r))) return { x: box.x, y: box.y };
+    }
+  }
+
+  /** Scroll down just enough to show all of an object, clear of the bar at the bottom. */
+  reveal(id) {
+    const o = this.store.get(id);
+    const over = o ? o.y + o.h + 150 / this.cam.zoom - (this.cam.y + this.h / this.cam.zoom) : 0;
+    if (over <= 0) return;
+    this.cam.y += over;
+    this.camChanged();
+  }
+
   // ---------- hit testing ----------
   hitTest(wx, wy) {
     const list = this.store.list();
@@ -230,7 +254,7 @@ export class CanvasController {
     const { sx, sy } = this.eventPoint(e);
     const wp = this.toWorld(sx, sy);
     this.canvas.setPointerCapture?.(e.pointerId);
-    this.store.stopCapturing();
+    this.store.beginStep(); // one drag is one undo, even with a pause in the middle
 
     if (e.button === 1 || e.button === 2 || this.spaceDown || this.tool === 'hand') {
       this.drag = { kind: 'pan', sx, sy, cam: { ...this.cam } };
@@ -364,13 +388,21 @@ export class CanvasController {
     if (!d) return;
     this.drag = null;
     if (d.pending) this.store.updateMany(d.pending);
-    this.store.stopCapturing();
+    this.store.endStep();
     const { sx, sy } = this.eventPoint(e);
     const wp = this.toWorld(sx, sy);
     if (d.kind === 'pan') this.updateCursor();
     else if (d.kind === 'marquee') this.select(this.selection);
     else if (d.kind === 'create') this.finishCreate(d, wp);
     else if (d.kind === 'connect') this.finishConnect(d, wp);
+    this.dirty = true;
+  }
+
+  /** The system took the pointer over, such as for a touch gesture: keep what was moved so far. */
+  onPointerCancel() {
+    if (!this.drag) return;
+    this.drag = null;
+    this.store.endStep();
     this.dirty = true;
   }
 
@@ -499,11 +531,12 @@ export class CanvasController {
   }
 
   // ---------- text editing ----------
-  startEditing(id) {
+  /** `speak` starts voice typing right away: after the text of a note or shape, in place of a title or label. */
+  startEditing(id, { speak = false } = {}) {
     const o = this.store.get(id);
     if (!o || this.store.readOnly) return;
     if (o.type === 'connector') {
-      askText({ title: 'Connector label', label: 'Text shown on the line', value: o.text || '', optional: true, action: 'Save' })
+      askText({ title: 'Connector label', label: 'Text shown on the line', value: o.text || '', optional: true, action: 'Save', speak })
         .then((label) => label !== null && this.store.get(id) && this.store.update(id, { text: label }));
       return;
     }
@@ -517,7 +550,14 @@ export class CanvasController {
     this.host.appendChild(ta);
     this.editor = ta;
     this.editing = { id, type: o.type, undoDepth: this.store.undoManager.undoStack.length, undone: 0 };
-    ta.addEventListener('input', () => this.store.update(id, { text: ta.value }));
+    ta.addEventListener('input', () => {
+      const cur = this.store.get(id);
+      const h = cur?.type === 'text' ? Math.max(cur.h, textHeight({ ...cur, text: ta.value })) : cur?.h;
+      this.store.update(id, h === cur?.h ? { text: ta.value } : { text: ta.value, h });
+    });
+    // words that are still being worked out, from voice typing or an input method, are one undo step
+    ta.addEventListener('compositionstart', () => this.store.beginStep());
+    ta.addEventListener('compositionend', () => this.store.endStep());
     ta.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) {
         e.preventDefault();
@@ -531,10 +571,14 @@ export class CanvasController {
       this.styleShortcut(e);
       e.stopPropagation();
     });
-    ta.addEventListener('blur', () => setTimeout(() => this.editing?.id === id && this.finishEditing(), 0));
+    // the box keeps the focus when the whole window loses it, such as to the browser's microphone question
+    ta.addEventListener('blur', () => setTimeout(() => this.editing?.id === id && document.activeElement !== ta && this.finishEditing(), 0));
     this.positionEditor();
     ta.focus();
-    ta.select();
+    if (speak && o.type !== 'frame') ta.setSelectionRange(ta.value.length, ta.value.length);
+    else ta.select();
+    this.emitChange();
+    if (speak) speakInto(ta);
     this.dirty = true;
   }
 
@@ -589,16 +633,26 @@ export class CanvasController {
     });
   }
 
+  /** Where the microphone of the open text box goes, in screen pixels: under its bottom left corner. */
+  micSpot() {
+    const o = this.editing && this.store.get(this.editing.id);
+    if (!o) return null;
+    const p = this.toScreen(o.x, o.y + (o.type === 'frame' ? 50 : o.h));
+    return { left: Math.max(72, Math.min(this.w - 130, p.x)), top: Math.max(8, Math.min(this.h - 48, p.y + 10)) };
+  }
+
   finishEditing() {
     if (!this.editing) return;
     const { id, type } = this.editing;
     const ta = this.editor;
+    endVoice(ta);
     this.editing = null;
     this.editor = null;
     ta?.remove();
     const o = this.store.get(id);
     if (o && type === 'text' && !(o.text || '').trim()) this.store.remove([id]);
-    this.store.stopCapturing();
+    this.store.endStep();
+    this.emitChange();
     this.dirty = true;
   }
 

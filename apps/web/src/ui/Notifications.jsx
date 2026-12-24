@@ -5,8 +5,7 @@ import { watchBell } from '../bell.js';
 import { go } from '../App.jsx';
 import { Menu, timeAgo } from './kit.jsx';
 
-/** onChange (optional) is called whenever this person's notifications may have changed. */
-export default function Notifications({ onChange }) {
+export default function Notifications() {
   const [data, setData] = useState({ notifications: [], unread: 0 });
   useEffect(() => {
     let latest = 0;
@@ -14,9 +13,9 @@ export default function Notifications({ onChange }) {
       const n = ++latest; // answers can arrive out of order: only the newest one counts
       api('/notifications').then((d) => n === latest && setData(d)).catch(() => {});
     };
-    const stop = watchBell(() => { load(); onChange?.(); });
+    const stop = watchBell(load);
     return () => { latest = 0; stop(); };
-  }, [onChange]);
+  }, []);
   const markAll = async () => {
     await api('/notifications/read', { method: 'POST', body: {} });
     setData({ ...data, unread: 0, notifications: data.notifications.map((n) => ({ ...n, read_at: n.read_at || new Date().toISOString() })) });

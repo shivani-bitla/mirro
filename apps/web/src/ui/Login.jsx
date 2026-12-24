@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { api, auth, ba, startSocial } from '../api.js';
+import React, { useEffect, useRef, useState } from 'react';
+import { api, auth, ba, signUp, startSocial } from '../api.js';
 import { BrandIcon, Logo } from './icons.jsx';
 import LoginScene from './LoginScene.jsx';
 
@@ -8,28 +8,41 @@ export default function Login({ onAuthed, note, error }) {
   const [form, setForm] = useState({ email: '', password: '', name: '' });
   const [err, setErr] = useState(error || null);
   const [busy, setBusy] = useState(false);
+  const [place, setPlace] = useState(null); // in line, when many people sign up at once
+  const attempt = useRef(0);
   const [providers, setProviders] = useState([]);
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
   const isLogin = mode === 'login';
 
+  useEffect(() => () => { attempt.current++; }, []);
   useEffect(() => { api('/auth/providers').then((r) => setProviders(r.providers)).catch(() => {}); }, []);
 
   const submit = async (e) => {
     e.preventDefault();
+    const mine = ++attempt.current;
+    const left = () => mine !== attempt.current;
     setBusy(true);
     setErr(null);
     try {
       // Better Auth sets its session cookie; we then trade it for Mirro's token
       if (isLogin) await ba('/sign-in/email', { email: form.email, password: form.password });
-      else await ba('/sign-up/email', { email: form.email, password: form.password, name: form.name || form.email.split('@')[0] });
+      else if (!(await signUp({ email: form.email, password: form.password, name: form.name || form.email.split('@')[0] }, { onPlace: setPlace, left }))) return;
       const { token, user } = await api('/auth/token');
-      auth.token = token;
+      auth.signIn(token);
       onAuthed(user);
     } catch (e2) {
-      setErr(e2.message);
+      if (!left()) setErr(e2.message);
     } finally {
-      setBusy(false);
+      if (!left()) { setBusy(false); setPlace(null); }
     }
+  };
+
+  const switchMode = () => {
+    attempt.current++; // also gives up a place in line
+    setBusy(false);
+    setPlace(null);
+    setErr(null);
+    setMode(isLogin ? 'register' : 'login');
   };
 
   const social = async (provider) => {
@@ -59,17 +72,18 @@ export default function Login({ onAuthed, note, error }) {
               <div className="or"><span>or use your email</span></div>
             </>
           )}
-          {!isLogin && <label className="field">Name<input autoComplete="name" value={form.name} onChange={set('name')} required /></label>}
-          <label className="field">Email<input type="email" autoComplete="email" value={form.email} onChange={set('email')} required autoFocus /></label>
+          {!isLogin && <label className="field">Name<input autoComplete="name" value={form.name} onChange={set('name')} readOnly={busy} required /></label>}
+          <label className="field">Email<input type="email" autoComplete="email" value={form.email} onChange={set('email')} readOnly={busy} required autoFocus /></label>
           <label className="field">Password
-            <input type="password" autoComplete={isLogin ? 'current-password' : 'new-password'} minLength={8} value={form.password} onChange={set('password')} required />
+            <input type="password" autoComplete={isLogin ? 'current-password' : 'new-password'} minLength={8} value={form.password} onChange={set('password')} readOnly={busy} required />
             {!isLogin && <span className="hint">At least 8 characters</span>}
           </label>
           {err && <div className="error" role="alert">{err}</div>}
-          <button className="primary large" disabled={busy}>{busy ? 'One moment…' : isLogin ? 'Sign in' : 'Create account'}</button>
+          {place && <div className="note" role="status"><b>You're number {place} in line.</b> Lots of people are joining at once. Keep this page open and you'll be let in automatically.</div>}
+          <button className="primary large" disabled={busy}>{place ? 'Waiting in line…' : busy ? 'One moment…' : isLogin ? 'Sign in' : 'Create account'}</button>
           <p className="muted switch">
             {isLogin ? 'New to Mirro?' : 'Already have an account?'}{' '}
-            <button type="button" className="link" onClick={() => { setErr(null); setMode(isLogin ? 'register' : 'login'); }}>
+            <button type="button" className="link" onClick={switchMode}>
               {isLogin ? 'Create an account' : 'Sign in'}
             </button>
           </p>

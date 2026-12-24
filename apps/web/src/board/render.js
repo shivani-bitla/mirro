@@ -83,6 +83,12 @@ export function textBox(o) {
   return { w, h: Math.ceil(wrap(o.text || '', w - pad, font).length * style.size * LINE + pad) };
 }
 
+/** How tall a text object has to be to show all of its text. */
+export const textHeight = (o) => {
+  const { lines, size } = layoutText(o);
+  return Math.ceil(lines.length * size * LINE + TEXT_PAD.text * 2);
+};
+
 export const frameTitle = (o) => Math.max(16, Math.min(28, o.w / 20)); // px
 
 function roundRect(ctx, x, y, w, h, r) {

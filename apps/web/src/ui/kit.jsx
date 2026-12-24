@@ -35,9 +35,11 @@ export const ROLES = ['owner', 'editor', 'commenter', 'viewer'];
 const ROLE_LABEL = { owner: 'Owner', editor: 'Can edit', commenter: 'Can comment', viewer: 'Can view' };
 export const roleLabel = (r) => ROLE_LABEL[r] || r;
 
-export function RoleSelect({ value, onChange, roles = ROLES, ...rest }) {
+/** For someone in the workspace, `inherited` is their role there. It is offered first, with the value ''. */
+export function RoleSelect({ value, onChange, roles = ROLES, inherited, ...rest }) {
   return (
     <select value={value} onChange={(e) => onChange(e.target.value)} aria-label="Role" {...rest}>
+      {inherited && <option value="">{roleLabel(inherited)} (workspace)</option>}
       {roles.map((r) => <option key={r} value={r}>{roleLabel(r)}</option>)}
     </select>
   );

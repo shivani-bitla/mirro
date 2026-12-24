@@ -59,15 +59,17 @@ Two tables per board, in `db/schema.sql`:
 - `board_updates(id bigserial, board_id, data bytea)`: append-only log of binary Yjs updates. The sync server batches what arrives within 40 ms into one merged row (`Persistence.append/flush`).
 - `board_snapshots(board_id, data bytea)`: one compacted document state.
 
-**Load** = the snapshot plus every log row, merged with `Y.mergeUpdates`. Updates are idempotent and commutative, so order and overlap don't matter.
+**Load** = the snapshot plus every log row, merged with `Y.mergeUpdates`. Updates are idempotent and commutative, so order and overlap don't matter. Both tables are read in one SQL statement, so a compaction that commits meanwhile can't hide edits from it.
 
-**Compaction** (`Persistence.compact`) runs once a board has more than `COMPACT_EVERY` (default 300) log rows, and whenever an idle room is unloaded. Inside one transaction it:
+**Compaction** (`Persistence.compact`) runs once a board has gained more than `COMPACT_EVERY` (default 300) log rows since the last one, and whenever an idle room is unloaded. Inside one transaction it:
 1. takes `pg_try_advisory_xact_lock(hashtext(board_id))`, so two sync instances never compact the same board at once;
 2. reads the snapshot and the log rows, loads them into a fresh `Y.Doc` and re-encodes it, which drops garbage-collected history (smaller than a plain merge);
 3. upserts the snapshot and deletes **only the row ids it read**. A row committed concurrently, even with a lower sequence id, is never lost; it is simply folded in next time.
 4. writes an automatic entry into `board_versions` if the last autosave is older than `AUTO_VERSION_MS` (5 minutes).
 
 This keeps loads to one snapshot plus a short tail, which is why a 2,000-object board reaches a fresh browser in about 0.3 s (`tests/e2e`, "2,000 object board").
+
+**When Postgres goes away** (a restart, a move), the services stay up. Dropped connections are replaced on the next query (`openPool`), API requests answer 500 meanwhile, and open boards keep syncing between people. Edits that could not be written wait in the sync server's memory and are retried every second, and a board is never unloaded while it has some. A service that starts while Postgres is away waits up to 5 minutes for it (`waitForDatabase`), because hosts restart a failing service only a limited number of times.
 
 **Version history** stores full encoded states in `board_versions` (autosaves, named saves, and a "Before restore" copy taken before every restore). **Restore** does not rewind the CRDT, which would break every connected replica. Instead `diffToTarget` computes the forward change (create, update, delete) that turns the live board into the old one, and applies it as one tracked action. Everyone receives it as a normal edit, and it can be undone like an AI result.
 
@@ -94,14 +96,16 @@ This is reporting only. What is really sent is still decided by the Yjs handshak
 
 Per-user undo in general is `Y.UndoManager` with `trackedOrigins = {LOCAL}`: it only ever reverts edits made in this browser, never anybody else's.
 
-## How a notification arrives at once
+## How notifications and comments arrive at once
 
-1. `addComment` in the api saves the comment and one `notifications` row for each person mentioned or replied to.
+1. `addComment` in the api saves the comment and one `notifications` row for each person mentioned or replied to. It leaves out anyone who can't open the board any more.
 2. It then calls `/internal/notify` with their user ids on **every** sync instance, because their browsers may be connected to any of them. The worker does the same when a critique finishes, and so does marking as read, which clears the badge on a person's other devices.
 3. While someone is signed in, their page keeps a second WebSocket open, `/sync/me/notifications`. Sync holds these by user id (`apps/sync/src/bells.js`) and sends the word `changed` to the right ones.
-4. The browser fetches `GET /api/notifications` and redraws the bell. An open comments panel reloads too, so the comment is there when the notification is clicked.
+4. The browser fetches `GET /api/notifications` and redraws the bell.
 
-The message carries no content, so Postgres stays the only source of the list and the unread count, and a repeated or late message does no harm. A lost message does little: the browser also fetches on every reconnect, and once a minute (every 10 seconds while it has no connection, `apps/web/src/bell.js`).
+Comments use the same call. When one is added, edited, resolved or deleted, `/internal/notify` also carries the board id, and sync tells everyone who has that board open, mentioned or not. This goes over the board's own WebSocket as a message type of ours (`MSG_COMMENTS_CHANGED`) next to the Yjs ones, and the comments panel fetches the list again.
+
+The message carries no content, so Postgres stays the only source of the list and the unread count, and a repeated or late message does no harm. A lost message does little: the browser also fetches on every reconnect, and once a minute (every 10 seconds while it has no connection, `bell.js` and `CommentsPanel.jsx` in `apps/web/src`).
 
 This needed no faster store. Saving a notification through the api and reading it back takes about 20 ms in total. The wait of up to 10 seconds came from the browser only asking every 10 seconds. The bell now changes in about 30 ms on one machine, plus the network's travel time.
 
@@ -115,12 +119,19 @@ This needed no faster store. Saving a notification through the api and reading i
 
 ## Permissions
 
-Roles: `owner > editor > commenter > viewer`. A user's role on a board is the stronger of their board membership and their workspace membership (`resolveRole`).
+Roles: `owner > editor > commenter > viewer`. One function decides someone's role on a board (`roleOnBoard` in `packages/shared/src/roles.js`), and both the api and sync use it:
+
+1. A workspace owner is an owner of every board in it. A board can't shut them out, so there is always someone who can manage it.
+2. Otherwise a role set on the board counts, weaker or stronger than the workspace role. So an editor in the workspace can be a viewer on one board. Opening a share link doesn't change it.
+3. Otherwise it is the stronger of the workspace role and the share links they joined through that still work.
 
 - **HTTP**: every board route declares the minimum role (`requireBoardRole`). Non-members get 404 rather than 403, so board ids can't be probed.
 - **WebSocket**: the sync server checks the JWT and role on upgrade. For viewers and commenters it drops every sync message except step 1 (a read request), so a modified client still can't write (tested by sending raw Yjs updates from a viewer browser). Changing someone's board or workspace role, or removing them, closes their sockets on every sync instance (`/internal/kick`); they reconnect with the new rights, or are refused.
-- **Ownership** is handed over, never dropped: the api refuses an owner who lowers their own role, on a board or a workspace. `POST .../handover` makes another member owner and the caller an editor in one SQL statement, so it can't stop halfway with nobody in charge. Someone who owns the workspace keeps the owner role on its boards after handing one over, because the stronger role counts.
+- **Ownership** is handed over, never dropped: the api refuses an owner who lowers their own role, on a board or a workspace. `POST .../handover` makes another member owner and the caller an editor in one SQL statement, so it can't stop halfway with nobody in charge. Someone who owns the workspace keeps the owner role on its boards after handing one over.
 - **Removing someone from a workspace** also deletes their roles on its single boards, so nothing is left behind, and closes their sockets. An owner can't remove themselves.
+- **Workspace settings** are for owners. `editors_can_create` decides whether editors can create boards; it starts as yes, and `POST /api/boards` checks it.
+- **Up to 3 owners** (`MAX_OWNERS`) in a workspace, and up to 3 set on one board; workspace owners own every board on top of that. One of the workspace's owners is its admin owner (`workspaces.admin_id`), at first the person who created it. The others can't remove them or lower their role; they pass it on by handing over the workspace. Changes to owners lock the workspace or board row, so two at once can't get past the limit.
+- **Deleting a workspace** is only for the admin owner. It marks the workspace and its boards as deleted in one SQL statement, which ends all access to them, and closes the sockets of everyone who had a board open. The rows stay, so a mistake can still be undone in the database.
 - **Share links** carry a role (editor, commenter, viewer) and always expire: 7 days unless the owner picks 1 to 365. Links made before expiry existed have no date and work until the owner sets one or revokes them.
 - **Joining through a link** is recorded against the link (`share_link_members`), not copied into `board_members`. The `board_access` view combines the two and leaves out links that expired or were revoked, so access ends at that moment with nothing to clean up, and the person falls back to any role of their own. Revoking closes their sockets through the api; for expiry each sync instance checks its open boards every 2 seconds. Extending an expired link brings the people back. A role the owner gives someone directly replaces the link's and doesn't expire.
 
@@ -135,9 +146,10 @@ The web client can also be hosted apart from the api, on Vercel (`vercel.mjs`). 
 ## Performance at 2,000 objects
 
 - One snapshot read per load; the client also opens from IndexedDB instantly on repeat visits.
+- A board link asks for everything at once. The sign-in check, the board's name and role, and the live connection used to wait for one another, a full round trip each. Now `apps/web/src/board/open.js` starts the last two as soon as the address names a board, and the page picks them up when it is ready. The connection is checked by the sync server like any other, and dropped if the board can't be opened. Measured with 2,000 objects and an added 250 ms round trip: 1.7 s before, 0.9 s now.
 - The client keeps a plain-object cache updated only for the object ids touched by each Yjs event (`observeDeep`), not by re-reading the whole doc.
 - The renderer culls to the viewport, caches wrapped text per object, and below 22 % zoom draws text as grey bars. Measured: about 5 to 9 ms per frame with all 2,000 objects on screen in headless Chrome.
-- Drags write at most once per animation frame, and `UndoManager.captureTimeout` merges a drag into one undo step.
+- Drags write at most once per animation frame. A drag is one undo step from pointer down to pointer up, however long it takes (`beginStep` and `endStep` in `store.js`); other edits merge into one step when they are less than 0.4 s apart.
 
 ## Security notes
 

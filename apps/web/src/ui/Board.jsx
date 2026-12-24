@@ -1,4 +1,4 @@
-import React, { useEffect, useReducer, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
 import {
   BringToFront, ChevronDown, Circle, Download, Frame, Hand, History, LayoutTemplate, Maximize, MessageSquare, Mic, Minus,
   MousePointer2, MoveUpRight, Plus, Redo2, SendToBack, Share2, Square, StickyNote, Trash2, Type, Undo2, WandSparkles, X,
@@ -19,7 +19,8 @@ import TextBar from './TextBar.jsx';
 import { Avatar, Menu, plural, roleLabel } from './kit.jsx';
 import { Mark } from './icons.jsx';
 import { askConfirm, askText } from './overlays.jsx';
-import { useVoiceStickies } from './voice.js';
+import { EditorMic, VoiceBar, useBoardVoice } from './Mic.jsx';
+import { VOICE_KEY, endVoice, voiceSupported } from './voice.js';
 
 const TOOLS = [
   ['select', MousePointer2, 'Select', 'V'], ['hand', Hand, 'Pan', 'H'], null,
@@ -39,33 +40,35 @@ export default function Board({ boardId, user, onLogout }) {
   const ctlRef = useRef(null);
   const canvasRef = useRef(null);
   const hostRef = useRef(null);
-  const [ui, setUi] = useState({ selection: [], tool: 'select', zoom: 1 });
+  const [ui, setUi] = useState({ selection: [], tool: 'select', zoom: 1, editor: null, micSpot: null });
   const [status, setStatus] = useState('connecting');
   const [peers, setPeers] = useState([]);
   const [panel, setPanel] = useState(() => (matchMedia(SMALL_SCREEN).matches ? null : 'comments'));
   const [share, setShare] = useState(false);
   const [, setTick] = useState(0);
   const [hud, setHud] = useState(null);
-  const [bell, ringBell] = useReducer((n) => n + 1, 0);
+
+  // declared before the store's effect, so that the last spoken words are saved before the store closes
+  useEffect(() => () => endVoice('board'), [meta?.role, boardId]);
 
   useEffect(() => {
-    api(`/boards/${boardId}`).then(setMeta).catch((e) => setError(e.message));
+    api(`/boards/${boardId}`).then(setMeta).catch(setError);
   }, [boardId]);
 
   useEffect(() => {
-    if (!meta) return;
+    if (!meta || error) return; // once the board can't be opened, stop connecting to it
     const s = new BoardStore({ boardId, token: auth.token, user, role: meta.role });
     setStore(s);
     const off = s.on((type) => {
       if (type === 'status') setStatus(s.synced && s.status === 'connected' ? 'live' : s.status);
       if (type === 'undo' || type === 'actions' || type === 'objects') setTick((t) => t + 1);
-      if (type === 'permissions-changed') api(`/boards/${boardId}`).then(setMeta).catch((e) => setError(e.message));
+      if (type === 'permissions-changed') api(`/boards/${boardId}`).then(setMeta).catch(setError);
     });
     const onAw = () => setPeers(s.peers());
     s.awareness.on('change', onAw);
     const stopWatching = reloadWhenStale(() => s.synced && s.status === 'connected');
     return () => { stopWatching(); off(); s.awareness.off('change', onAw); s.destroy(); setStore(null); };
-  }, [meta?.role, boardId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [meta?.role, boardId, error]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!store) return;
@@ -92,7 +95,7 @@ export default function Board({ boardId, user, onLogout }) {
     return () => { clearInterval(t); offLink(); window.removeEventListener('hashchange', followLink); ctl.destroy(); ctlRef.current = null; };
   }, [store]);
 
-  const voice = useVoiceStickies(store, ctlRef);
+  const voice = useBoardVoice(store, ctlRef, ui);
 
   const ctl = ctlRef.current;
   const ro = !store || store.readOnly;
@@ -151,7 +154,7 @@ export default function Board({ boardId, user, onLogout }) {
   const onFocusObject = useCallback((id) => ctlRef.current?.focusObject(id), []);
   const onCounts = useCallback((m) => ctlRef.current?.setCommentCounts(m), []);
 
-  if (error) return <div className="center"><h1>This board can't be opened</h1><p className="muted">{error}</p><a className="button" href="#/">Back to all boards</a></div>;
+  if (error) return <div className="center"><h1>This board can't be opened</h1><p className="muted">{error.message}{error.status === 404 && `. You're signed in as ${user.name}; if it belongs to another account, sign in with that one.`}</p><a className="button" href="#/">Back to all boards</a></div>;
   if (!meta) return <div className="center muted">Opening board…</div>;
 
   const goToPeer = (p) => {
@@ -161,7 +164,7 @@ export default function Board({ boardId, user, onLogout }) {
     ctl.camChanged();
   };
   const fill = fillable.length && fillable.every((o) => o.fill === fillable[0].fill) ? fillable[0].fill : null;
-  const isEmpty = store && store.synced && store.cache.size === 0 && !ro;
+  const isEmpty = !voice.adding && store && store.synced && store.cache.size === 0 && !ro;
 
   return (
     <div className="board">
@@ -199,7 +202,7 @@ export default function Board({ boardId, user, onLogout }) {
           )}
         </Menu>
         {meta.role === 'owner' && <button className="primary" onClick={() => setShare(true)}><Share2 size={16} />Share</button>}
-        <Notifications onChange={ringBell} />
+        <Notifications />
         <AccountMenu user={user} onLogout={onLogout} />
       </header>
 
@@ -216,15 +219,15 @@ export default function Board({ boardId, user, onLogout }) {
                   disabled={ro && !['select', 'hand'].includes(t)} onClick={() => ctl?.setTool(t)}><Icon size={19} strokeWidth={1.8} /></button>
               );
             })}
-            <button className={`tool ${voice.listening ? 'rec' : ''}`} aria-pressed={voice.listening} aria-label="Voice to sticky notes"
-              data-tip={voice.supported ? 'Voice to sticky notes' : 'Voice needs Chrome, Edge or Safari'}
-              disabled={ro || !voice.supported} onClick={voice.toggle}><Mic size={19} strokeWidth={1.8} /></button>
+            <button className={`tool ${voice.on ? 'rec' : ''}`} aria-pressed={voice.on} aria-label={voice.label} data-tip={voice.label} data-key={VOICE_KEY}
+              disabled={ro || !voiceSupported} onClick={voice.press}><Mic size={19} strokeWidth={1.8} /></button>
             <div className="sep" />
             <button className="tool" aria-label="Undo" data-tip="Undo" data-key="Ctrl Z" disabled={ro || !store?.canUndo()} onClick={() => store.undo()}><Undo2 size={19} strokeWidth={1.8} /></button>
             <button className="tool" aria-label="Redo" data-tip="Redo" data-key="Ctrl Shift Z" disabled={ro || !store?.canRedo()} onClick={() => store.redo()}><Redo2 size={19} strokeWidth={1.8} /></button>
           </div>
 
-          {voice.listening && <div className="voice-banner"><span className="rec-dot" />{voice.interim || 'Listening. Each sentence becomes a sticky note.'}</div>}
+          {voice.adding && <VoiceBar kind={voice.kind} make={voice.make} />}
+          {ui.editor && voiceSupported && !styled.length && <EditorMic editor={ui.editor} spot={ui.micSpot} />}
 
           {sel.length > 0 && !ro && (
             <div className="selbar floating" role="toolbar" aria-label="Selection" onMouseDown={noFocus}>
@@ -239,7 +242,11 @@ export default function Board({ boardId, user, onLogout }) {
             </div>
           )}
 
-          {styled.length > 0 && <TextBar ctl={ctl} objects={styled} />}
+          {styled.length > 0 && <TextBar ctl={ctl} objects={styled}>
+              {voiceSupported && sel.length === 1 && (
+                <button className={`tool ${voice.on ? 'rec' : ''}`} aria-label="Voice typing" aria-pressed={voice.on} title={`${voice.label} (${VOICE_KEY})`} onClick={voice.press}><Mic size={17} strokeWidth={2} /></button>
+              )}
+            </TextBar>}
 
           <div className="zoombar floating" onMouseDown={noFocus}>
             <button className="tool" aria-label="Zoom out" title="Zoom out" onClick={() => ctl.setZoom(ctl.cam.zoom / 1.25)}><Minus size={16} /></button>
@@ -273,7 +280,7 @@ export default function Board({ boardId, user, onLogout }) {
             <div className="spacer" />
             <button className="icon-btn" aria-label="Close panel" title="Close panel" onClick={() => setPanel(null)}><X size={18} /></button>
           </div>
-          {store && <CommentsPanel hidden={panel !== 'comments'} boardId={boardId} role={meta.role} me={user} selection={ui.selection} store={store} onFocus={onFocusObject} onCounts={onCounts} bell={bell} />}
+          {store && <CommentsPanel hidden={panel !== 'comments'} boardId={boardId} role={meta.role} me={user} selection={ui.selection} store={store} onFocus={onFocusObject} onCounts={onCounts} />}
           {store && panel === 'ai' && <AIPanel boardId={boardId} role={meta.role} store={store} ctlRef={ctlRef} selection={ui.selection} />}
           {store && panel === 'history' && <HistoryPanel boardId={boardId} role={meta.role} />}
         </aside>
