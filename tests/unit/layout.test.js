@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest';
-import { clusterChange, placeGroups } from '@mirro/shared';
+import { beforeEach, describe, it, expect } from 'vitest';
+import * as Y from 'yjs';
+import { applyTrackedChange, clusterChange, createObject, listObjects, placeGroups, revertAction } from '@mirro/shared';
 
 const note = (id, x, y = 0) => ({ id, type: 'sticky', x, y, w: 200, h: 200 });
 const notes = [note('a', 0), note('b', 220), note('c', 440), note('d', 660)];
@@ -10,8 +11,8 @@ const overlap = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h 
 
 describe('placing grouped notes', () => {
   it('stays where the notes were when nothing else is there', () => {
-    expect(group()).toEqual(clusterChange(themes, notes));
-    expect(group({ id: 'line', type: 'connector', from: 'a', to: 'b' })).toEqual(clusterChange(themes, notes));
+    expect(group()).toEqual({ ...clusterChange(themes, notes), delete: [] });
+    expect(group({ id: 'line', type: 'connector', from: 'a', to: 'b' })).toEqual(group());
   });
 
   it('moves clear of an object that the wider groups would cover, taking the notes along', () => {
@@ -43,5 +44,43 @@ describe('placing grouped notes', () => {
   it('keeps clear of notes that were not selected', () => {
     const left = note('e', 880);
     expect(group(left).create.some((f) => overlap(f, left))).toBe(false);
+  });
+
+  describe('grouping the same notes again', () => {
+    let doc, regroup;
+    const frames = () => listObjects(doc).filter((o) => o.type === 'frame');
+    beforeEach(() => {
+      doc = new Y.Doc();
+      const ids = notes.map((n) => createObject(doc, n));
+      regroup = (...labels) => {
+        const now = listObjects(doc).filter((o) => ids.includes(o.id));
+        const half = [ids.slice(0, 2), ids.slice(2)];
+        return applyTrackedChange(doc, placeGroups(clusterChange(labels.map((label, i) => ({ label, noteIds: half[i] })), now), listObjects(doc)));
+      };
+      regroup('One', 'Two');
+    });
+
+    it('replaces the old groups in place, and undo brings them back', () => {
+      const before = frames();
+      const { actionId } = regroup('Three', 'Four');
+      expect(frames().map((f) => f.text).sort()).toEqual(['Four', 'Three']);
+      const place = (fs) => fs.map((f) => [f.x, f.y]).sort((a, b) => a[0] - b[0]);
+      expect(place(frames())).toEqual(place(before));
+      revertAction(doc, actionId);
+      expect(frames().map((f) => f.id).sort()).toEqual(before.map((f) => f.id).sort());
+    });
+
+    it('keeps an old group that still holds something', () => {
+      const one = frames().find((f) => f.text === 'One');
+      createObject(doc, { type: 'text', x: one.x + 40, y: one.y + 60, w: 80, h: 30, text: 'Mine' });
+      regroup('Three', 'Four');
+      expect(frames().map((f) => f.text).sort()).toEqual(['Four', 'One', 'Three']);
+    });
+
+    it("never deletes a person's own frame", () => {
+      createObject(doc, { type: 'frame', x: -500, y: -500, w: 5000, h: 3000, text: 'Retro' });
+      regroup('Three', 'Four');
+      expect(frames().map((f) => f.text).sort()).toEqual(['Four', 'Retro', 'Three']);
+    });
   });
 });

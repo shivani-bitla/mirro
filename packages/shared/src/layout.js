@@ -38,7 +38,7 @@ export function clusterChange(themes, notes, origin) {
     const fh = header + pad + rows * ch + (rows - 1) * gap;
     change.create.push({
       ref: `theme${i}`, type: 'frame', x: cx, y: start.y, w: fw, h: fh,
-      text: t.label, fill: THEME_COLORS[i % THEME_COLORS.length], z: -1e12 + i,
+      text: t.label, fill: THEME_COLORS[i % THEME_COLORS.length], z: -1e12 + i, kind: 'theme',
     });
     members.forEach((m, j) => {
       const c = j % cols, r = Math.floor(j / cols);
@@ -156,25 +156,36 @@ const overlaps = (a, b) => a.x < b.x + b.w && a.x + (a.w || 0) > b.x && a.y < b.
 const contains = (a, b) => a.x <= b.x && a.y <= b.y && a.x + a.w >= b.x + b.w && a.y + a.h >= b.y + b.h;
 
 /**
- * Shift a grouping to the nearest free spot straight right of, or straight below, where it
- * would land. It stays close because these are people's own notes, which they are looking at.
- * The notes being moved don't count as in the way, nor does a frame with room for all of it.
+ * Fit a grouping (from clusterChange) onto the board. It goes where the notes were, or to the
+ * nearest free spot straight right of or below that: these are people's own notes, which they
+ * are looking at. The notes being moved don't count as in the way, nor does a frame with room
+ * for all of it. Frames that an earlier grouping made and this one empties are deleted, so
+ * grouping the same notes again replaces the old groups.
  */
 export function placeGroups(change, existing, gap = 48) {
+  const ids = new Set(change.update.map((u) => u.id));
+  const moving = existing.filter((o) => ids.has(o.id));
+  const rest = existing.filter((o) => !ids.has(o.id));
+  const surrounds = (o, box) => o.type === 'frame' && contains(o, box);
+  const uses = (o, f) => (o.type === 'connector' ? o.from === f.id || o.to === f.id : overlaps(o, f) && !surrounds(o, f));
+  const emptied = rest.filter((f) => f.type === 'frame' && f.kind === 'theme' &&
+    moving.some((n) => overlaps(n, f)) && !rest.some((o) => o !== f && uses(o, f)));
+  change.delete = emptied.map((f) => f.id);
+
   const box = changeBounds(change);
-  const moving = new Set(change.update.map((u) => u.id));
-  const others = existing.filter((o) => o.type !== 'connector' && !moving.has(o.id));
+  const start = bounds([...moving, ...emptied]);
+  const others = rest.filter((o) => o.type !== 'connector' && !emptied.includes(o));
   const free = ([x, y]) => {
     const spot = { ...box, x, y };
-    return !others.some((o) => overlaps(o, spot) && !(o.type === 'frame' && contains(o, spot)));
+    return !others.some((o) => overlaps(o, spot) && !surrounds(o, spot));
   };
-  const spots = [[box.x, box.y]];
+  const spots = [[start.x, start.y]];
   for (const o of others) {
     const right = o.x + (o.w || 0) + gap, below = o.y + (o.h || 0) + gap;
-    if (right > box.x) spots.push([right, box.y]);
-    if (below > box.y) spots.push([box.x, below]);
+    if (right > start.x) spots.push([right, start.y]);
+    if (below > start.y) spots.push([start.x, below]);
   }
-  const far = ([x, y]) => x - box.x + y - box.y;
+  const far = ([x, y]) => x - start.x + y - start.y;
   // right of everything is always free, so there is always an answer
   const [x, y] = spots.sort((a, b) => far(a) - far(b)).find(free);
   for (const o of [...change.create, ...change.update.map((u) => u.patch)]) {
