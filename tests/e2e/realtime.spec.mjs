@@ -278,7 +278,7 @@ test('a notification jumps to its comment, on a first visit and on a board that 
   await comment('about the whole board');
 
   const { ctx, page } = await openBoard(browser, s, 'owner');
-  const selection = () => page.evaluate(() => [...window.mirro.ctl.selection]);
+  const box = page.locator('.comment-box');
   const farOnScreen = () => page.evaluate((id) => {
     const { ctl, store } = window.mirro;
     const o = store.get(id), p = ctl.toScreen(o.x + o.w / 2, o.y + o.h / 2);
@@ -298,11 +298,10 @@ test('a notification jumps to its comment, on a first visit and on a board that 
   for (let i = 0; i < 2; i++) {
     await lookElsewhere();
     await openNotification('look at this note');
-    await expect.poll(selection).toEqual([far]);
-    expect(await farOnScreen()).toBe(true);
-    await expect(page.locator('.thread', { hasText: 'look at this note' })).toBeVisible();
+    await expect.poll(farOnScreen).toBe(true); // the box may still be open from the first time
+    await expect(box).toContainText('look at this note');
   }
-  // a comment on the board itself has no object to jump to: show the comments
+  // a comment on the whole board has no spot to jump to: show the list
   await lookElsewhere();
   await openNotification('about the whole board');
   await expect(page.locator('.thread', { hasText: 'about the whole board' })).toBeVisible();
@@ -312,20 +311,26 @@ test('a notification jumps to its comment, on a first visit and on a board that 
   const other = (await (await request.post('/api/boards', { ...as('owner'), data: { workspace_id: ws.id, title: 'Other board' } })).json()).id;
   const members = (await (await request.get(`/api/boards/${s.board_id}/members`, as('owner'))).json()).members;
   await request.post(`/api/boards/${other}/members`, { ...as('owner'), data: { user_id: members.find((m) => m.role === 'commenter').id, role: 'commenter' } });
-  const note = (await (await request.post(`/api/boards/${other}/objects`, { ...as('owner'), data: { type: 'sticky', x: 5000, y: 0, text: 'elsewhere' } })).json()).id;
+  const { id: note } = await (await request.post(`/api/boards/${other}/objects`, { ...as('owner'), data: { type: 'sticky', x: 5000, y: 0, text: 'elsewhere' } })).json();
   await request.post(`/api/boards/${other}/comments`, { ...as('commenter'), data: { body: `@${owner.handle} over here`, object_id: note } });
   await page.reload();
   await page.waitForFunction(() => window.mirro?.store?.synced);
   await openNotification('over here');
-  await expect.poll(() => page.evaluate(() => [window.mirro.store.boardId, ...window.mirro.ctl.selection])).toEqual([other, note]);
+  await expect(box).toContainText('over here');
+  await expect(box).toContainText('On elsewhere');
+  expect(await page.evaluate(() => window.mirro.store.boardId)).toBe(other);
   expect(new URL(page.url()).hash).toBe(`#/b/${other}`);
   await ctx.close();
 
   // first visit in a fresh browser: nothing is cached, so the note arrives after the page opens
   const fresh = await browser.newContext();
   const first = await fresh.newPage();
-  await first.goto(`/#/b/${s.board_id}?focus=${far}&token=${s.owner_token}`);
-  await expect.poll(() => first.evaluate(() => [...(window.mirro?.ctl?.selection || [])])).toEqual([far]);
+  const [{ id: about }] = (await (await request.get(`/api/boards/${s.board_id}/comments`, as('owner'))).json()).comments;
+  await first.goto(`/#/b/${s.board_id}?comment=${about}&focus=${far}&token=${s.owner_token}`);
+  await expect(first.locator('.comment-box')).toContainText('look at this note');
+  // a link to an object alone selects it
+  await first.goto(`/#/b/${s.board_id}?focus=${near}`);
+  await expect.poll(() => first.evaluate(() => [...window.mirro.ctl.selection])).toEqual([near]);
   await fresh.close();
 });
 

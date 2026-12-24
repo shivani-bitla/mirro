@@ -1,7 +1,8 @@
 // Imperative canvas controller: camera, tools, pointer/keyboard interaction,
 // text editing overlay, and the render loop. React only renders chrome around it.
-import { drawCommentCounts, drawScene, drawGrid, drawObject, FONT, layoutText, onFontsLoaded, textBox, textHeight } from './render.js';
+import { drawScene, drawGrid, drawObject, FONT, layoutText, onFontsLoaded, textBox, textHeight } from './render.js';
 import { connectorPoints, distToSegment, intersects, contains, boundsOf, rectOf } from './geometry.js';
+import { placeAt } from './pins.js';
 import { hasTextStyle, TEXT_PAD, textStyle } from './textStyle.js';
 import { ACCENT, DEFAULTS, NOTE } from '@mirro/shared';
 import { askText } from '../ui/overlays.jsx';
@@ -10,25 +11,31 @@ import { endVoice, speakInto } from '../ui/voice.js';
 const HANDLE = 9; // px
 const MIN_ZOOM = 0.03, MAX_ZOOM = 6;
 const CANVAS_BG = '#f4f4f1';
+// a speech bubble whose lower left tip is the point that gets the comment
+const COMMENT_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28"><path d="M2 26V14a12 12 0 1 1 12 12z" fill="${ACCENT}" stroke="#fff" stroke-width="2"/><path d="M14 9v10M9 14h10" stroke="#fff" stroke-width="2" stroke-linecap="round"/></svg>`)}") 2 26, crosshair`;
 const STYLE_KEYS = { b: 'bold', i: 'italic', u: 'underline' };
 export const STICKY_COLORS = Object.values(NOTE);
 
 export class CanvasController {
-  constructor({ canvas, host, store, onChange }) {
+  /** onComment(place): the comment tool was used there. onAway(escape): the board was pressed, or Escape. */
+  constructor({ canvas, host, store, onChange, onComment, onAway }) {
     this.canvas = canvas;
     this.host = host;
     this.store = store;
     this.onChange = onChange || (() => {});
+    this.onComment = onComment || (() => {});
+    this.onAway = onAway || (() => {});
     this.ctx = canvas.getContext('2d');
     this.cam = { x: 0, y: 0, zoom: 1 };
     this.tool = 'select';
     this.selection = new Set();
     this.drag = null;
-    this.hover = null;
+    this.hover = null; // the object the comment tool points at
+    this.marked = null; // the object the open comment box is about
+    this.frameHooks = new Set();
     this.editing = null;
     this.spaceDown = false;
     this.dirty = true;
-    this.commentCounts = new Map();
     this.clipboard = null;
     this.stats = { drawn: 0, fps: 0, frameMs: 0 };
     this.lastCursorSent = 0;
@@ -44,6 +51,8 @@ export class CanvasController {
     this.resize();
 
     this.bind(canvas, 'pointerdown', this.onPointerDown);
+    // after a tap, browsers send a mouse press too, which would take the focus back from a box the tap opened
+    this.bind(canvas, 'mousedown', (e) => e.preventDefault());
     this.bind(window, 'pointermove', this.onPointerMove);
     this.bind(window, 'pointerup', this.onPointerUp);
     this.bind(window, 'pointercancel', this.onPointerCancel);
@@ -178,6 +187,15 @@ export class CanvasController {
     this.camChanged();
   }
 
+  /** Bring a point into view, if it isn't there already or is too small to make out. */
+  showPoint(p) {
+    const s = this.toScreen(p.x, p.y);
+    if (this.cam.zoom >= 0.4 && s.x > 80 && s.x < this.w - 80 && s.y > 80 && s.y < this.h - 80) return;
+    const zoom = Math.min(1.2, Math.max(this.cam.zoom, 0.6));
+    this.cam = { zoom, x: p.x - this.w / 2 / zoom, y: p.y - this.h / 2 / zoom };
+    this.camChanged();
+  }
+
   /** The first gap near the middle of the screen that holds a w by h object, for things nobody placed by hand. */
   freeSpot(w, h, gap = 20) {
     const v = this.viewRect(), c = this.viewCenter();
@@ -231,12 +249,14 @@ export class CanvasController {
   // ---------- tools ----------
   setTool(tool) {
     this.tool = tool;
+    this.hover = null;
+    this.dirty = true;
     this.updateCursor();
     this.emitChange();
   }
 
   updateCursor() {
-    const c = this.spaceDown || this.tool === 'hand' ? (this.drag?.kind === 'pan' ? 'grabbing' : 'grab') : this.tool === 'select' ? 'default' : 'crosshair';
+    const c = this.spaceDown || this.tool === 'hand' ? (this.drag?.kind === 'pan' ? 'grabbing' : 'grab') : this.tool === 'select' ? 'default' : this.tool === 'comment' ? COMMENT_CURSOR : 'crosshair';
     this.canvas.style.cursor = c;
   }
 
@@ -263,6 +283,11 @@ export class CanvasController {
     }
     const ro = this.store.readOnly;
 
+    if (this.tool === 'comment') {
+      this.drag = { kind: 'comment' }; // the box opens on release, or the canvas would take its focus
+      return;
+    }
+    this.onAway(false);
     if (this.tool !== 'select' && !ro) {
       if (this.tool === 'connector') {
         const hit = this.hitTest(wp.x, wp.y);
@@ -326,6 +351,9 @@ export class CanvasController {
       if (this.tool === 'select' && !this.spaceDown) {
         const h = !this.store.readOnly && this.handleAt(sx, sy);
         this.canvas.style.cursor = h ? (h.handle === 'nw' || h.handle === 'se' ? 'nwse-resize' : 'nesw-resize') : 'default';
+      } else if (this.tool === 'comment') {
+        const id = e.target === this.canvas ? this.hitTest(wp.x, wp.y)?.id : null;
+        if (id !== this.hover) { this.hover = id; this.dirty = true; }
       }
       return;
     }
@@ -395,6 +423,7 @@ export class CanvasController {
     else if (d.kind === 'marquee') this.select(this.selection);
     else if (d.kind === 'create') this.finishCreate(d, wp);
     else if (d.kind === 'connect') this.finishConnect(d, wp);
+    else if (d.kind === 'comment') this.commentAt(wp);
     this.dirty = true;
   }
 
@@ -423,6 +452,11 @@ export class CanvasController {
     this.setTool('select');
     this.select([id]);
     if (type !== 'frame') this.startEditing(id);
+  }
+
+  commentAt(wp) {
+    this.setTool('select');
+    this.onComment(placeAt(wp, this.hitTest(wp.x, wp.y), (id) => this.store.get(id)));
   }
 
   finishConnect(d, wp) {
@@ -497,7 +531,8 @@ export class CanvasController {
       this.select([]);
       return;
     }
-    if (e.key === 'Escape') { this.select([]); this.setTool('select'); return; }
+    if (e.key === 'Escape') { this.onAway(true); this.select([]); this.setTool('select'); return; }
+    if (e.key === 'Enter' && this.tool === 'comment') { e.preventDefault(); this.commentAt(this.viewCenter()); return; }
     if (e.key === 'Enter' && this.selection.size === 1 && !ro) { e.preventDefault(); this.startEditing([...this.selection][0]); return; }
     if (e.key.startsWith('Arrow') && this.selection.size && !ro) {
       e.preventDefault();
@@ -509,6 +544,7 @@ export class CanvasController {
     }
     const tools = { v: 'select', h: 'hand', s: 'sticky', r: 'rect', o: 'ellipse', t: 'text', c: 'connector', f: 'frame' };
     const tool = tools[e.key.toLowerCase()];
+    if (e.key.toLowerCase() === 'm' && !e.altKey && this.store.canComment) this.setTool('comment');
     if (tool && (!ro || tool === 'select' || tool === 'hand')) this.setTool(tool);
   }
 
@@ -769,10 +805,10 @@ export class CanvasController {
       }
     }
 
-    // my selection
+    // my selection, and what a comment is about
     ctx.strokeStyle = ACCENT;
     ctx.lineWidth = 2 / cam.zoom;
-    for (const id of this.selection) {
+    for (const id of new Set([...this.selection, this.marked, this.hover])) {
       const o = get(id);
       if (!o) continue;
       if (o.type === 'connector') {
@@ -789,8 +825,8 @@ export class CanvasController {
       ctx.strokeRect(o.x, o.y, o.w, o.h);
     }
 
-    drawCommentCounts(ctx, this.commentCounts, { view, zoom: cam.zoom, get });
     this.placeTextBar();
+    for (const fn of this.frameHooks) fn();
 
     // screen-space overlays
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -846,8 +882,16 @@ export class CanvasController {
     }
   }
 
-  setCommentCounts(map) {
-    this.commentCounts = map;
+  /** Calls back after every drawn frame, to move HTML that sits on the board along with it. */
+  onFrame(fn) {
+    this.frameHooks.add(fn);
+    this.dirty = true;
+    return () => this.frameHooks.delete(fn);
+  }
+
+  /** Outline the object that the open comment box is about. */
+  mark(id) {
+    this.marked = id;
     this.dirty = true;
   }
 }
