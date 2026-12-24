@@ -27,6 +27,13 @@ describe('CRDT conflict resolution', () => {
     expect(getObject(a, id)).toMatchObject({ x: 100, fill: '#ff0000' });
   });
 
+  it('objects made in the same moment stack in the order they were made', () => {
+    const doc = new Y.Doc();
+    doc.transact(() => { for (let i = 0; i < 200; i++) createObject(doc, { type: 'sticky', text: String(i) }); });
+    const stacked = listObjects(doc).sort((p, q) => p.z - q.z).map((o) => Number(o.text));
+    expect(stacked).toEqual([...Array(200).keys()]);
+  });
+
   it('concurrent writes to the same field converge to one value on every replica', () => {
     const { a, b, sync } = pair();
     const id = createObject(a, { type: 'rect', x: 0 });
