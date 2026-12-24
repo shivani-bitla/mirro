@@ -1,15 +1,19 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { Group, ListChecks, SearchCheck, Undo2, Workflow } from 'lucide-react';
 import { api } from '../api.js';
 import { Time, plural } from './kit.jsx';
+import { MicButton } from './Mic.jsx';
 import { toast } from './overlays.jsx';
+import { endVoice } from './voice.js';
 
 const KIND = { cluster: 'Grouped notes', diagram: 'Drew a diagram', summary: 'Summarised the board', critique: 'Reviewed the design' };
+const EXAMPLE = 'Draw the architecture of a URL shortener';
 const JOB_STATUS = { queued: 'Waiting', running: 'Working', done: 'Done', failed: 'Failed' };
 
 export default function AIPanel({ boardId, role, store, ctlRef, selection }) {
   const [jobs, setJobs] = useState([]);
-  const [prompt, setPrompt] = useState('Draw the architecture of a URL shortener');
+  const [prompt, setPrompt] = useState(EXAMPLE);
+  const promptBox = useRef(null);
   const [err, setErr] = useState(null);
   const [, setTick] = useState(0);
   const canEdit = role === 'editor' || role === 'owner';
@@ -60,8 +64,11 @@ export default function AIPanel({ boardId, role, store, ctlRef, selection }) {
         <section className="ai-draw">
           <Workflow size={20} strokeWidth={1.8} />
           <label className="who" htmlFor="ai-prompt"><b>Draw a diagram from text</b></label>
-          <textarea id="ai-prompt" value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={2} />
-          <button className="primary" disabled={!canEdit || !prompt.trim()} onClick={() => run('diagram', { prompt })}>Draw diagram</button>
+          <div className="mic-box">
+            <textarea ref={promptBox} id="ai-prompt" value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={2} />
+            <MicButton box={promptBox} replace={prompt === EXAMPLE} />
+          </div>
+          <button className="primary" disabled={!canEdit || !prompt.trim()} onClick={() => { endVoice(promptBox.current); run('diagram', { prompt }); }}>Draw diagram</button>
         </section>
       </div>
       {err && <div className="error">{err}</div>}
