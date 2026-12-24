@@ -130,13 +130,21 @@ function writeField(ymap, k, v) {
   }
 }
 
+let topZ = 0;
+/** On top of everything older. Always above the last one, so that things made in the same
+ *  millisecond (a paste, a template, two spoken notes) keep their order. */
+function nextZ() {
+  topZ = Math.max(Date.now() + Math.random(), topZ + 0.001);
+  return topZ;
+}
+
 /** Insert an object. Must be called inside or outside a transaction; it opens its own. */
 export function createObject(doc, fields, { id = newId(), origin = null, sanitize = true } = {}) {
   const f = sanitize ? sanitizeFields(fields, { creating: true }) : { ...fields };
   doc.transact(() => {
     const ymap = new Y.Map();
     getObjectsMap(doc).set(id, ymap);
-    if (f.z === undefined) f.z = Date.now() + Math.random();
+    if (f.z === undefined) f.z = nextZ();
     for (const [k, v] of Object.entries(f)) writeField(ymap, k, v);
   }, origin);
   return id;
