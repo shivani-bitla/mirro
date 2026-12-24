@@ -8,7 +8,8 @@ import Composer from './Composer.jsx';
 import { Messages, ResolveButton, aboutLabel } from './Thread.jsx';
 
 const PIN = 34; // px, as in the CSS
-const STACK = 24; // px between pins that share the corner of one object
+const STACK = 24; // px between pins that share the edge of one object
+const CORNER = { x: -8, y: PIN + 10 }; // px from the corner to the first of them: clear of the resize handle, and of the text styles bar above
 const MARGIN = 8;
 const NEW = 'new';
 const touch = matchMedia('(pointer: coarse)').matches;
@@ -23,7 +24,7 @@ export default function BoardComments({ ctl, store, me, comments, open, setOpen,
   const thread = open?.id ? threads.find((t) => t.id === open.id) : null;
   const subject = open?.id ? thread : open; // what the box points at
 
-  // comments without a spot of their own line up at the corner of their object; on the whole board, they have no pin
+  // comments without a spot of their own line up down the right edge of their object; on the whole board, they have no pin
   const pins = useMemo(() => {
     const corner = new Map();
     return threads.filter((t) => (t.object_id || t.x != null) && (!t.resolved || t.id === open?.id)).map((t) => {
@@ -45,7 +46,11 @@ export default function BoardComments({ ctl, store, me, comments, open, setOpen,
     shown.forEach(({ t, nth }, i) => {
       const p = pinPoint(t, get);
       const s = p && ctl.toScreen(p.x, p.y);
-      if (s) s.x += nth * STACK * scale;
+      if (s && t.x == null) {
+        const edge = get(t.object_id).type === 'connector' ? { x: 0, y: 0 } : CORNER;
+        s.x += edge.x * scale;
+        s.y += (edge.y + nth * STACK) * scale;
+      }
       if (i === mine) at = s;
       const visible = s && s.x > -PIN && s.x < ctl.w && s.y > 0 && s.y < ctl.h + PIN;
       els[i].style.display = visible ? '' : 'none';

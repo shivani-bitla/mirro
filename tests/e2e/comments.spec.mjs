@@ -117,8 +117,8 @@ test('comments go on empty space, lines and selected objects too', async ({ brow
   await a.page.keyboard.press('Enter');
   await expect(a.pins).toHaveCount(4);
   const [first, second] = [await a.tip(a.pins.nth(2)), await a.tip(a.pins.nth(3))];
-  expect(first).toEqual([400, 0]);
-  expect(second[0]).toBeGreaterThan(first[0] + 10); // next to each other, so both can be clicked
+  expect(first).toEqual([392, 44]); // on the right edge of the object, just under its corner
+  expect(second).toEqual([392, 68]); // one under the other, so both can be clicked
 
   // with the keyboard only: Enter comments on what is in the middle of the screen
   await a.page.keyboard.press('m');
@@ -131,6 +131,23 @@ test('comments go on empty space, lines and selected objects too', async ({ brow
   await request.delete(`${base}/objects/${ids[1]}`, as('owner'));
   await expect(a.page.locator('button.pin:visible')).toHaveCount(1);
   await expect(a.page.locator('.thread', { hasText: 'which one?' })).toContainText('Deleted object');
+  await a.ctx.close();
+});
+
+test('selecting an object doesn\'t cover its pins with the text styles bar', async ({ browser, request }) => {
+  const { s, ids: [id], say } = await setup(request);
+  await say('commenter', { body: 'from the API', object_id: id });
+  const a = await open(browser, s, 'editor');
+  for (const [top, bar] of [[300, 'above'], [60, 'below']]) { // near the top of the screen, the bar goes under the note
+    await a.page.evaluate((y) => { const { ctl } = window.mirro; ctl.cam = { x: -300, y: -y, zoom: 1 }; ctl.camChanged(); }, top);
+    await a.click(50, top - 300 + 150);
+    const styles = a.page.getByRole('toolbar', { name: 'Text styles' });
+    await expect(styles).toBeVisible();
+    expect((await styles.boundingBox()).y < (await a.pins.boundingBox()).y ? 'above' : 'below').toBe(bar);
+    await a.pins.click({ timeout: 2000 }); // fails if anything is in front of it
+    await expect(a.box).toContainText('from the API');
+    await a.page.keyboard.press('Escape');
+  }
   await a.ctx.close();
 });
 
