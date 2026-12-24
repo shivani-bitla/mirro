@@ -34,7 +34,7 @@
 
 One `Y.Doc` per board:
 
-- `objects: Y.Map<id, Y.Map>`: one nested map per object. Each field (`x`, `y`, `w`, `h`, `fill`, `from`, `to`, `z`, ...) is its own entry; `text` is a `Y.Text`. Text styles (`fontSize`, `bold`, `italic`, `underline`, `align`, `color`) are entries too, so making a note bold while someone else recolours it or types in it keeps all three edits. They cover all of an object's text. Styling single words would need formatted text runs, which the REST API's plain `text` string can't express.
+- `objects: Y.Map<id, Y.Map>`: one nested map per object. Each field (`x`, `y`, `w`, `h`, `fill`, `from`, `to`, `z`, ...) is its own entry; `text` is a `Y.Text`. Text styles (`fontSize`, `bold`, `italic`, `underline`, `caps`, `align`, `color`) are entries too, so making a note bold while someone else recolours it or types in it keeps all three edits. A named style such as Title is not stored as such: picking it sets these fields, so anyone reading an object needs no table of styles. They cover all of an object's text. Styling single words would need formatted text runs, which the REST API's plain `text` string can't express.
 - `actions: Y.Map<id, record>`: a log of server-side edits (AI results, version restores) together with their inverse.
 
 Connectors reference shapes by id (`from` / `to`) and are drawn edge-to-edge, so moving a shape moves its arrows without touching the connector. Deleting a shape also deletes its connectors in the same transaction.

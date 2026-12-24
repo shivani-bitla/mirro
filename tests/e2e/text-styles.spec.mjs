@@ -112,11 +112,75 @@ test('the bar styles everything selected, skips frames, and text boxes grow with
   await a.click(630, 180);
   await a.click(100, 250);
   await a.bar.getByRole('button', { name: /^Text size/ }).click();
-  await a.bar.getByRole('button', { name: '64', exact: true }).click();
+  await a.bar.getByRole('button', { name: '60', exact: true }).click();
   const box = await a.get(text);
-  expect(box.h).toBe(2 * 64 * 1.25 + 8);
+  expect(box.h).toBe(2 * 60 * 1.25 + 8);
   expect(box.w).toBeGreaterThan(350); // "Retrospective" still fits on one line
   await a.ctx.close();
+});
+
+test('named styles have the looks of Apple Pages, and new text starts as Body', async ({ browser, request }) => {
+  const { s, ids: [id, long], read } = await setup(request, [note(0, 'Sprint goals', { align: 'left' }), { type: 'text', x: 0, y: 240, w: 200, h: 40, text: 'Retrospective' }]);
+  const a = await open(browser, s, 'editor');
+  const b = await open(browser, s, 'owner');
+  const style = (now) => a.bar.getByRole('button', { name: `Text style, ${now}`, exact: true });
+  const pick = async (now, next) => { await style(now).click(); await a.bar.getByRole('button', { name: next, exact: true }).click(); };
+  const plain = { bold: false, italic: false, underline: false, caps: false, color: '#15171c', align: 'left', text: 'Sprint goals' };
+
+  await a.click(100, 100);
+  let now = 'Body';
+  for (const [name, look] of [
+    ['Title', { fontSize: 60, bold: true }], ['Subtitle', { fontSize: 40 }], ['Heading', { fontSize: 36, bold: true }], ['Heading 2', { fontSize: 32, bold: true }],
+    ['Heading 3', { fontSize: 28 }], ['Heading Red', { fontSize: 32, bold: true, color: '#a01c1c' }], ['Caption', { fontSize: 20, bold: true, caps: true }], ['Body', { fontSize: 22 }],
+  ]) {
+    await pick(now, name);
+    await expect.poll(() => read(id)).toMatchObject({ ...plain, ...look });
+    await expect(style(name)).toBeVisible();
+    now = name;
+  }
+
+  // a style is one undo; colour and italic can change without losing its name, another size can't
+  await pick('Body', 'Heading');
+  await a.page.keyboard.press('Control+z');
+  await expect(style('Body')).toBeVisible();
+  await a.page.keyboard.press('Control+Shift+z');
+  await a.page.keyboard.press('Control+i');
+  await expect(style('Heading')).toBeVisible();
+  await a.bar.getByRole('button', { name: 'Text size, 36' }).click();
+  await a.bar.getByRole('button', { name: '14', exact: true }).click();
+  await expect(style('none')).toBeVisible();
+
+  // a title on a note is as big as fits without cutting a word, and a text box makes room for it
+  await pick('none', 'Title');
+  await a.bar.getByRole('button', { name: 'Text size, 60' }).click();
+  await expect(a.bar.getByText(/^Shown at 5\d to fit$/)).toBeVisible();
+  await a.page.keyboard.press('Escape');
+  await a.click(100, 250);
+  await pick('none', 'Title');
+  expect(await a.get(long)).toMatchObject({ h: 60 * 1.25 + 8 });
+
+  // capitals are only how it looks: in the editor, on the board and in an SVG, but not in the text
+  await a.click(100, 100);
+  await pick('Title', 'Caption');
+  await a.dblclick(100, 100);
+  await expect(a.page.locator('.mirro-editor')).toHaveCSS('text-transform', 'uppercase');
+  await expect(a.page.locator('.mirro-editor')).toHaveValue('Sprint goals');
+  await a.page.keyboard.press('Escape');
+  const download = b.page.waitForEvent('download');
+  await b.page.getByRole('button', { name: 'Export' }).click();
+  await b.page.getByRole('button', { name: 'SVG drawing' }).click();
+  expect(await (await (await download).createReadStream()).toArray().then((c) => Buffer.concat(c).toString())).toContain('SPRINT GOALS');
+
+  // text, shapes and notes added by hand start as Body; what was on the board keeps its look
+  for (const [key, y] of [['t', 50], ['r', 400]]) {
+    await a.page.keyboard.press(key);
+    await a.click(550, y);
+    await expect(style('Body')).toBeVisible();
+    await expect(a.page.locator('.mirro-editor')).toHaveCSS('font-size', '22px');
+    await a.page.keyboard.type('New');
+    await a.page.keyboard.press('Escape');
+  }
+  await a.ctx.close(); await b.ctx.close();
 });
 
 test('people who can only view or comment get no bar and no shortcuts', async ({ browser, request }) => {

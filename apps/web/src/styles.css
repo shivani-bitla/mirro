@@ -256,8 +256,12 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var
 .textbar .tool { width: 34px; height: 34px; }
 .textbar .sep { height: 22px; margin: 0 3px; border-left: 1px solid var(--line); }
 .textbar .size-btn { width: 54px; gap: 4px; font-variant-numeric: tabular-nums; }
+.textbar .style-btn { width: 112px; padding: 0 8px; justify-content: space-between; font-weight: 500; }
 .textbar .popover { min-width: 0; }
-.textbar.menus-up .popover { top: auto; bottom: calc(100% + 8px); }
+.textbar .styles { width: 210px; }
+.styles .item { height: 34px; justify-content: space-between; }
+.styles .item[aria-pressed="true"] { background: var(--accent-soft); }
+.textbar.menus-up .popover:not(.styles), .textbar.styles-up .styles { top: auto; bottom: calc(100% + 8px); }
 .textbar .popover .row { flex-wrap: nowrap; gap: 2px; }
 .sizes { display: grid; grid-template-columns: repeat(4, 38px); gap: 2px; font-variant-numeric: tabular-nums; }
 .sizes .tool { width: 38px; }
@@ -382,6 +386,10 @@ label.switch { white-space: nowrap; cursor: pointer; }
   .voice-bar { left: 70px; right: 8px; translate: none; width: auto; flex-wrap: wrap; }
   .voice-words { flex-basis: calc(100% - 40px); }
   .voice-kinds { margin-right: auto; }
+  .textbar { flex-wrap: wrap; max-width: calc(100% - 16px); gap: 0; }
+  .textbar .style-btn { width: 34px; padding: 0; justify-content: center; }
+  .style-btn > * { display: none; }
+  .style-btn::before { content: "Aa"; }
   .selbar { flex-wrap: wrap; justify-content: center; width: calc(100% - 84px); left: auto; right: 8px; translate: none; }
 }
 /* touch screens: a tooltip would stay after a tap, and there is no Alt key */
