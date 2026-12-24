@@ -251,3 +251,97 @@ test('text can be styled while someone is speaking into it, and Ctrl+Z goes back
   expect(await page.evaluate((i) => window.mirro.store.get(i), id)).toMatchObject({ text: 'Plan' });
   await expect(page.locator('.mirro-editor')).toHaveValue('Plan');
 });
+
+/** Stands in for the AI. `ai.answer` turns the texts into the corrected ones, or into null for a failed job. */
+const fakeAI = async () => {
+  const ai = { asked: [], answer: (texts) => texts.map((t) => `${t.replace(/\b(\w+) \1\b/gi, '$1')}.`) };
+  await page.route('**/api/boards/*/ai/correct', async (route) => {
+    ai.asked.push(route.request().postDataJSON().texts);
+    await route.fulfill({ status: 202, json: { job_id: `job_${ai.asked.length}`, status: 'queued' } });
+  });
+  await page.route('**/api/ai/jobs/*', async (route) => {
+    await ai.hold;
+    const texts = ai.answer(ai.asked.at(-1));
+    await route.fulfill({ json: texts ? { status: 'done', result: { texts } } : { status: 'failed', error: 'down' } });
+  });
+  return ai;
+};
+
+test('what was said on the board can be corrected, and the old words come back', async () => {
+  const ai = await fakeAI();
+  const bar = page.getByRole('toolbar', { name: 'Text styles' });
+  const fix = bar.getByRole('button', { name: 'Correct the sentence' });
+  const back = bar.getByRole('button', { name: 'Undo the correction' });
+
+  // in an open note, pressed before the last words had settled
+  const id = await place(page, { type: 'sticky', x: 500, y: 200, w: 200, h: 200, text: '' });
+  await expect(fix).toBeDisabled();
+  await bar.getByRole('button', { name: 'Voice typing' }).click();
+  await hear(page, 'the the server is is', false);
+  await fix.click();
+  await expect.poll(() => textOf(page, id)).toBe('The server is.');
+  expect(ai.asked).toEqual([['The the server is is']]);
+  expect(await listening(page)).toBe(false);
+  await expect(page.locator('.mirro-editor')).toHaveValue('The server is.');
+  await back.click();
+  await expect(page.locator('.mirro-editor')).toHaveValue('The the server is is');
+  await fix.click();
+  await expect(back).toBeVisible();
+  await page.keyboard.press('Control+z');
+  await expect(page.locator('.mirro-editor')).toHaveValue('The the server is is');
+  await page.keyboard.press('Escape');
+
+  // everything said since the microphone was turned on, as one undo step
+  await page.evaluate(() => window.mirro.ctl.select([]));
+  await toolbarMic().click();
+  await hear(page, 'deploys deploys fail');
+  await hear(page, 'on on friday', false);
+  await page.locator('.voice-bar').getByRole('button', { name: 'Correct' }).click();
+  await expect(page.getByText('Corrected. Press Undo')).toBeVisible();
+  await expect(page.locator('.voice-bar')).toHaveCount(0);
+  const texts = async () => (await objects(page)).slice(1).map((o) => o.text);
+  expect(await texts()).toEqual(['Deploys fail.', 'On friday.']);
+  expect(ai.asked.at(-1)).toEqual(['Deploys deploys fail', 'On on friday']);
+  await page.locator('.toolbar').getByRole('button', { name: 'Undo' }).click();
+  expect(await texts()).toEqual(['Deploys deploys fail', 'On on friday']);
+});
+
+test('a correction works in comments and frame titles, and never overwrites or loses words', async () => {
+  const ai = await fakeAI();
+  const comment = page.getByLabel('Comment', { exact: true });
+  const fix = page.locator('.composer').getByRole('button', { name: 'Correct the sentence' });
+  await expect(fix).toBeDisabled();
+  await page.locator('.composer .mic').click();
+  await hear(page, 'we we agreed');
+  await fix.click();
+  await expect(comment).toHaveValue('We agreed.');
+  await page.locator('.composer').getByRole('button', { name: 'Undo the correction' }).click();
+  await expect(comment).toHaveValue('We we agreed');
+
+  // typed while the AI was busy
+  let go;
+  ai.hold = new Promise((r) => { go = r; });
+  await fix.click();
+  await expect(page.locator('.composer').getByRole('button', { name: 'Correcting' })).toBeDisabled();
+  await comment.press('End');
+  await comment.pressSequentially(' on it');
+  go();
+  await expect(page.getByText('The text changed while')).toBeVisible();
+  await expect(comment).toHaveValue('We we agreed on it');
+
+  ai.answer = () => null;
+  await fix.click();
+  await expect(page.getByText('Your words are unchanged')).toBeVisible();
+  await expect(comment).toHaveValue('We we agreed on it');
+  ai.answer = (texts) => texts;
+  await fix.click();
+  await expect(page.getByText('Nothing to correct.')).toBeVisible();
+  await page.getByRole('button', { name: 'Post comment' }).click();
+  await expect(page.locator('.comment-body')).toHaveText('We we agreed on it');
+
+  ai.answer = () => ['Sprint goals'];
+  const frame = await place(page, { type: 'frame', x: 300, y: 100, w: 500, h: 300, text: 'Sprint sprint goals' });
+  await page.keyboard.press('Enter');
+  await page.locator('.editor-mic').getByRole('button', { name: 'Correct the sentence' }).click();
+  await expect.poll(() => textOf(page, frame)).toBe('Sprint goals');
+});

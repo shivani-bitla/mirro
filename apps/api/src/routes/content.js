@@ -131,7 +131,7 @@ export default function contentRoutes(pool) {
   }));
 
   // ---- AI facilitator jobs (processed asynchronously by the worker) ----
-  const AI_KINDS = { cluster: 'editor', diagram: 'editor', summary: 'editor', critique: 'commenter' };
+  const AI_KINDS = { cluster: 'editor', diagram: 'editor', summary: 'editor', critique: 'commenter', correct: 'commenter' };
   r.post(`${B}/ai/:kind`, requireBoardRole(pool, 'viewer'), wrap(async (req, res) => {
     const kind = req.params.kind;
     const needed = AI_KINDS[kind];
@@ -140,6 +140,11 @@ export default function contentRoutes(pool) {
     if (rank[req.role] < rank[needed]) throw new HttpError(403, 'forbidden', `Requires ${needed} role`);
     const input = req.body || {};
     if (kind === 'diagram' && !String(input.prompt || '').trim()) throw new HttpError(400, 'prompt_required');
+    if (kind === 'correct') {
+      const { texts } = input;
+      if (!Array.isArray(texts) || !texts.length || !texts.every((t) => typeof t === 'string' && t.trim())) throw new HttpError(400, 'texts_required');
+      if (texts.length > 50 || texts.join('').length > 10_000) throw new HttpError(400, 'too_long', 'That is too much text to correct at once. Try less of it.');
+    }
     const jid = id('job');
     await pool.query('INSERT INTO ai_jobs (id, board_id, user_id, kind, input, message) VALUES ($1,$2,$3,$4,$5,$6)',
       [jid, req.params.boardId, req.user.id, kind, JSON.stringify(input), 'Queued']);
@@ -147,10 +152,11 @@ export default function contentRoutes(pool) {
     res.status(202).json({ job_id: jid, status: 'queued' });
   }));
 
+  // corrections are left out: they can hold a comment that its writer hasn't posted
   r.get(`${B}/ai/jobs`, requireBoardRole(pool, 'viewer'), wrap(async (req, res) => {
     const { rows } = await pool.query(
       `SELECT j.id, j.kind, j.status, j.progress, j.message, j.result, j.error, j.created_at, j.updated_at, u.name AS user_name
-       FROM ai_jobs j LEFT JOIN users u ON u.id = j.user_id WHERE j.board_id = $1 ORDER BY j.created_at DESC LIMIT 20`, [req.params.boardId]);
+       FROM ai_jobs j LEFT JOIN users u ON u.id = j.user_id WHERE j.board_id = $1 AND j.kind <> 'correct' ORDER BY j.created_at DESC LIMIT 20`, [req.params.boardId]);
     res.json({ jobs: rows });
   }));
 
@@ -158,8 +164,9 @@ export default function contentRoutes(pool) {
     const { rows } = await pool.query('SELECT * FROM ai_jobs WHERE id = $1', [req.params.jobId]);
     if (!rows[0]) throw new HttpError(404, 'not_found');
     const { resolveRole } = await import('@mirro/shared');
-    if (!(await resolveRole(pool, rows[0].board_id, req.user.id))) throw new HttpError(404, 'not_found');
     const j = rows[0];
+    if (!(await resolveRole(pool, j.board_id, req.user.id))) throw new HttpError(404, 'not_found');
+    if (j.kind === 'correct' && j.user_id !== req.user.id) throw new HttpError(404, 'not_found');
     res.json({ id: j.id, kind: j.kind, status: j.status, progress: j.progress, message: j.message, result: j.result, error: j.error });
   }));
 
