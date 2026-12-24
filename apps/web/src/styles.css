@@ -72,14 +72,17 @@ select {
 select.quiet { border-color: transparent; }
 select.quiet:hover { border-color: var(--line-strong); }
 textarea { width: 100%; height: auto; padding: 9px 11px; resize: vertical; }
-/* the microphone in the corner of every text box */
-.mic { height: 30px; min-width: 30px; padding: 0 7px; gap: 6px; border: 0; background: none; color: var(--muted); }
-.mic:hover:not(:disabled) { color: var(--ink); }
+/* the microphone in the corner of every text box, and the button that corrects the text */
+.mic-tools { display: flex; align-items: center; }
+.mic, .correct { height: 30px; min-width: 30px; padding: 0 7px; gap: 6px; border: 0; background: none; color: var(--muted); }
+.mic:hover:not(:disabled), .correct:hover:not(:disabled) { color: var(--ink); }
 .mic.rec, .mic.rec:hover:not(:disabled) { background: var(--danger); color: #fff; }
 .mic kbd { font: inherit; font-size: 13px; font-weight: 400; opacity: .75; }
 .mic-box { position: relative; width: 100%; }
-.mic-box .mic { position: absolute; right: 6px; bottom: 6px; }
+.mic-box .mic-tools { position: absolute; right: 6px; bottom: 6px; }
 .mic-box input { width: 100%; padding-right: 44px; }
+[aria-busy="true"] svg { animation: turn 1s linear infinite; }
+@keyframes turn { to { rotate: 1turn; } }
 .mic-box textarea { display: block; padding-bottom: 38px; }
 input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 .field { display: flex; flex-direction: column; gap: 6px; font-weight: 500; }
@@ -327,7 +330,7 @@ label.switch { white-space: nowrap; cursor: pointer; }
 .composer { position: sticky; bottom: -16px; margin: 0 -18px -16px; padding: 12px 18px 16px; display: flex; flex-direction: column; gap: 8px; background: var(--surface); border-top: 1px solid var(--line); }
 .composer-box { position: relative; }
 .composer-box textarea { display: block; padding-bottom: 42px; resize: none; }
-.composer-box .mic { position: absolute; right: 43px; bottom: 7px; }
+.composer-box .mic-tools { position: absolute; right: 43px; bottom: 7px; }
 .send.primary { position: absolute; right: 7px; bottom: 7px; width: 30px; height: 30px; padding: 0; }
 .replying { display: flex; align-items: center; justify-content: space-between; font-size: 13px; color: var(--muted); }
 .replying .icon-btn { width: 24px; height: 24px; }
@@ -337,9 +340,9 @@ label.switch { white-space: nowrap; cursor: pointer; }
 .ai-actions section { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 13px 14px; border-top: 1px solid var(--line); }
 .ai-actions section:first-child { border-top: 0; }
 .ai-actions section > svg { color: var(--accent); flex: none; }
-.ai-actions button:not(.mic) { height: 32px; padding: 0 11px; }
+.ai-actions button:not(.mic-tools *) { height: 32px; padding: 0 11px; }
 .ai-draw .mic-box { margin-top: 4px; }
-.ai-draw button:not(.mic) { margin-left: auto; }
+.ai-draw button:not(.mic-tools *) { margin-left: auto; }
 .entry { padding: 10px 0; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
 .entry-head { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .entry.reverted { opacity: .6; }
@@ -392,6 +395,7 @@ label.switch { white-space: nowrap; cursor: pointer; }
   .people:not(.links) li select:has(option[value=""]:checked) { width: auto; } /* "Can view (workspace)" is longer */
   .status { font-size: 0; gap: 0; }
   .avatars { display: none; }
+  .textbar { gap: 0; }
   .topbar { gap: 4px; padding: 0 8px; }
   .popover.link-access { position: fixed; top: 60px; left: 8px; right: 8px; width: auto; }
   .link-actions { margin-left: 0; }

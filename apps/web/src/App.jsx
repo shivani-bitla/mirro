@@ -3,6 +3,7 @@ import { api, auth } from './api.js';
 import Login from './ui/Login.jsx';
 import Home from './ui/Home.jsx';
 import Board from './ui/Board.jsx';
+import { OnBoard } from './ui/Correct.jsx';
 import Account from './ui/Account.jsx';
 import ShareLink from './ui/ShareLink.jsx';
 import { ba } from './api.js';
@@ -97,6 +98,6 @@ export default function App() {
   };
   if (/^\/account/.test(hash)) return <Account user={user} onLogout={logout} />;
   if (/^\/auth\//.test(hash)) { go(sessionStorage.getItem('mirro.returnTo') || '/'); return null; }
-  if (b) return <Board key={b[1]} boardId={b[1]} user={user} onLogout={logout} />;
+  if (b) return <OnBoard.Provider value={b[1]}><Board key={b[1]} boardId={b[1]} user={user} onLogout={logout} /></OnBoard.Provider>;
   return <Home user={user} onLogout={logout} />;
 }

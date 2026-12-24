@@ -9,7 +9,7 @@ An infinite, multiplayer whiteboard for retros, brainstorms and system design se
 - **Persistence and history**: snapshot plus incremental-update storage with compaction, autosaved and named versions, restore (itself undoable).
 - **Comments**: threads on objects or the board, @mentions, reply and mention notifications that arrive at once, resolve and reopen. Everyone on the board sees them at once.
 - **AI facilitator**: cluster, text to diagram, summary with action items, design critique. Runs asynchronously with progress; results land as one CRDT edit that everyone sees and anyone with edit rights can undo.
-- **Extras**: PNG, SVG and PDF export; retro, user journey and system design templates; voice to sticky notes, and voice typing in every shape, comment and AI prompt (Chrome and Safari); two sync instances scaled out with Redis pub/sub.
+- **Extras**: PNG, SVG and PDF export; retro, user journey and system design templates; voice to sticky notes, and voice typing in every shape, comment and AI prompt (Chrome and Safari), with a button that has the AI correct what was said; two sync instances scaled out with Redis pub/sub.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for how it works (conflict resolution, storage, undoable AI edits) and [DEPLOY.md](DEPLOY.md) to run it on Railway.
 
@@ -67,7 +67,7 @@ Workspaces: `GET/POST /api/workspaces`, `PATCH /api/workspaces/:id` (`{editors_c
 Boards: `POST /api/boards`, `GET/PATCH/DELETE /api/boards/:id`, `GET/POST /api/boards/:id/members`, `DELETE /api/boards/:id/members/:userId`, `POST /api/boards/:id/handover`, `GET /api/boards/:id/devices` (which devices have the board, and which still need updates; owner only), `GET/POST /api/boards/:id/share-links` (`{role, expires_in_days}`, 1 to 365, 7 if left out, or `{role, expires_at}` for an exact time), `PATCH/DELETE /api/boards/:id/share-links/:token`, `GET /api/share/:token` (what the link offers and whether it still works; no sign-in needed), `POST /api/share/:token/join`.
 Comments: `GET/POST /api/boards/:id/comments`, `PATCH/DELETE /api/boards/:id/comments/:cid`; `GET /api/notifications`, `POST /api/notifications/read`.
 History: `GET/POST /api/boards/:id/versions`, `GET /api/boards/:id/versions/:vid/objects`, `POST /api/boards/:id/versions/:vid/restore`.
-AI: `POST /api/boards/:id/ai/{cluster|diagram|summary|critique}` returns `{job_id}`; `GET /api/ai/jobs/:job_id`; `GET /api/boards/:id/ai/jobs`; `GET /api/boards/:id/actions`; `POST /api/boards/:id/actions/:actionId/revert`.
+AI: `POST /api/boards/:id/ai/{cluster|diagram|summary|critique}` returns `{job_id}`; `POST /api/boards/:id/ai/correct` with `{texts: [...]}` does too, and its result holds the corrected texts; `GET /api/ai/jobs/:job_id`; `GET /api/boards/:id/ai/jobs`; `GET /api/boards/:id/actions`; `POST /api/boards/:id/actions/:actionId/revert`.
 
 ## Tests
 
@@ -97,7 +97,7 @@ node tests/load/eval-load.js 1000 50   # 1,000 concurrent REST writes from sever
 | `tests/e2e/share-link.spec.mjs` | A share link from both sides: the invitation a guest reads before signing in, the terms on the board, what they see when it runs out or is revoked, and the owner picking the moment it ends and keeping someone who joined. |
 | `tests/e2e/realtime.spec.mjs` | Six real browsers plus 40 REST writers editing one board with no lost edits, concurrent moves and patches, offline edits merging on reconnect, a viewer forging raw CRDT updates, Ctrl+Z on an AI result propagating to other browsers, notifications jumping to their comment, and a 2,000-object board loading in under 2 s with smooth frames. |
 | `tests/e2e/text-styles.spec.mjs` | Text styles reaching another browser and the API, undo one style at a time and while typing, nothing for viewers and commenters, version restore, copies and SVG export, and the bar staying on screen at every edge, zoom level and on a phone. |
-| `tests/e2e/voice.spec.mjs` | Voice typing with a simulated speech service: new notes and shapes, text inside objects, comments, the AI prompt and dialogs, one microphone at a time, undo by sentence, and what happens when it is refused, silent or missing. |
+| `tests/e2e/voice.spec.mjs` | Voice typing with a simulated speech service: new notes and shapes, text inside objects, comments, the AI prompt and dialogs, one microphone at a time, undo by sentence, what happens when it is refused, silent or missing, and correcting what was said with a stand-in for the AI. |
 
 CI runs all of them on every push (`.github/workflows/ci.yml`).
 

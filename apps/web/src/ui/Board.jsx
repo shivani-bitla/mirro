@@ -20,6 +20,7 @@ import TextBar from './TextBar.jsx';
 import { Avatar, Menu, plural, roleLabel } from './kit.jsx';
 import { Mark } from './icons.jsx';
 import { askConfirm, askText } from './overlays.jsx';
+import { CorrectButton } from './Correct.jsx';
 import { EditorMic, VoiceBar, useBoardVoice } from './Mic.jsx';
 import { VOICE_KEY, endVoice, voiceSupported } from './voice.js';
 
@@ -105,6 +106,7 @@ export default function Board({ boardId, user, onLogout }) {
   const sel = ui.selection.map((id) => store?.get(id)).filter(Boolean);
   const fillable = sel.filter((o) => o.type !== 'connector' && o.type !== 'text');
   const styled = ctl?.textSelection() || [];
+  const written = styled.filter((o) => o.text?.trim()).map((o) => o.id);
 
   const addTemplate = (key) => {
     const c = ctl.viewCenter();
@@ -232,8 +234,8 @@ export default function Board({ boardId, user, onLogout }) {
             <button className="tool" aria-label="Redo" data-tip="Redo" data-key="Ctrl Shift Z" disabled={ro || !store?.canRedo()} onClick={() => store.redo()}><Redo2 size={19} strokeWidth={1.8} /></button>
           </div>
 
-          {voice.adding && <VoiceBar kind={voice.kind} make={voice.make} />}
-          {ui.editor && voiceSupported && !styled.length && <EditorMic editor={ui.editor} spot={ui.micSpot} />}
+          {(voice.adding || voice.correcting) && <VoiceBar voice={voice} />}
+          {ui.editor && !styled.length && <EditorMic editor={ui.editor} spot={ui.micSpot} />}
 
           {sel.length > 0 && !ro && (
             <div className="selbar floating" role="toolbar" aria-label="Selection" onMouseDown={noFocus}>
@@ -249,6 +251,7 @@ export default function Board({ boardId, user, onLogout }) {
           )}
 
           {styled.length > 0 && <TextBar ctl={ctl} objects={styled}>
+              <CorrectButton key={written} className="tool" size={17} read={() => written.map((id) => store.get(id)?.text)} write={(texts) => ctl.setTexts(written, texts)} />
               {voiceSupported && sel.length === 1 && (
                 <button className={`tool ${voice.on ? 'rec' : ''}`} aria-label="Voice typing" aria-pressed={voice.on} title={`${voice.label} (${VOICE_KEY})`} onClick={voice.press}><Mic size={17} strokeWidth={2} /></button>
               )}
