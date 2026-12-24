@@ -34,7 +34,23 @@ export function deviceId() {
   return id;
 }
 
+const early = new Map(); // path -> { token, answer }
+
+/** Ask now for something a page is about to need. The next api() call for it gets this answer. */
+export function prefetch(path) {
+  const answer = api(path);
+  early.set(path, { token: auth.token, answer });
+  // the page may come much later, so if this fails before then, let it ask again
+  answer.catch(() => { if (early.get(path)?.answer === answer) early.delete(path); });
+  return answer;
+}
+
 export async function api(path, { method = 'GET', body } = {}) {
+  const asked = method === 'GET' && early.get(path);
+  if (asked) {
+    early.delete(path);
+    if (asked.token === auth.token) return asked.answer;
+  }
   const res = await fetch(`/api${path}`, {
     method,
     headers: {

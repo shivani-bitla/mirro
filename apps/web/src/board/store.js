@@ -1,13 +1,14 @@
 // Client-side board state: the Yjs document, its network + offline persistence,
 // per-user undo/redo, presence, and a plain-object cache the renderer reads from.
 import * as Y from 'yjs';
-import { WebsocketProvider } from 'y-websocket';
 import { IndexeddbPersistence } from 'y-indexeddb';
 import {
   objectToJSON, createObject, updateObject, deleteObjects, newId, revertAction, getActionsMap, listActions,
 } from '@mirro/shared';
-import { api, syncUrl, deviceId } from '../api.js';
+import { api } from '../api.js';
+import { takeConnection } from './open.js';
 
+const UNDO_MS = 400; // edits closer together than this undo as one
 export const LOCAL = 'local-user'; // origin of this browser's own edits (the only ones it can undo)
 
 // people: every colour carries white text at 4.5:1 or better, and none is close to the selection blue
@@ -24,15 +25,16 @@ export class BoardStore {
     this.user = user;
     this.role = role;
     this.readOnly = !['editor', 'owner'].includes(role);
-    this.doc = new Y.Doc();
+    const { doc, provider } = takeConnection(boardId, token);
+    this.doc = doc;
     this.objects = this.doc.getMap('objects');
     this.actions = getActionsMap(this.doc);
     this.cache = new Map();
     this.sorted = [];
     this.orderDirty = true;
     this.listeners = new Set();
-    this.status = 'connecting';
-    this.synced = false;
+    this.status = provider.wsconnected ? 'connected' : 'connecting';
+    this.synced = provider.synced;
     this.loadedFromCache = false;
     this.myServerActions = []; // AI results / restores I triggered, newest last
     this.startedAt = Date.now();
@@ -45,11 +47,7 @@ export class BoardStore {
       this.emit('load');
     });
 
-    this.provider = new WebsocketProvider(syncUrl(), boardId, this.doc, {
-      params: { token, device: deviceId() },
-      maxBackoffTime: 4000,
-      resyncInterval: 20000,
-    });
+    this.provider = provider;
     // message type 4 is MSG_COMMENTS_CHANGED in apps/sync/src/rooms.js
     this.provider.messageHandlers[4] = () => this.emit('comments');
     this.awareness = this.provider.awareness;
@@ -68,6 +66,8 @@ export class BoardStore {
       const { wsconnected, wsUnsuccessfulReconnects: failed } = this.provider;
       if (!wsconnected && failed % 5 === 4) this.checkAccess();
     });
+    // a connection opened early may be up by now: say so once the page is listening
+    if (provider.wsconnected) queueMicrotask(() => this.emit('status'));
     this.onOffline = () => { this.status = 'offline'; this.emit('status'); };
     window.addEventListener('offline', this.onOffline);
 
@@ -76,7 +76,7 @@ export class BoardStore {
     // restores the action's "reverted" flag.
     this.undoManager = new Y.UndoManager([this.objects, this.actions], {
       trackedOrigins: new Set([LOCAL]),
-      captureTimeout: 400,
+      captureTimeout: UNDO_MS,
     });
     this.undoManager.on('stack-item-added', (e) => {
       e.stackItem.meta.set('t', Date.now());
@@ -188,6 +188,17 @@ export class BoardStore {
   }
 
   stopCapturing() {
+    this.undoManager.stopCapturing();
+  }
+
+  /** Everything between these two is one undo step, however long it takes. */
+  beginStep() {
+    this.undoManager.stopCapturing();
+    this.undoManager.captureTimeout = Infinity;
+  }
+
+  endStep() {
+    this.undoManager.captureTimeout = UNDO_MS;
     this.undoManager.stopCapturing();
   }
 
