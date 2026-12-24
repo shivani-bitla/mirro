@@ -30,7 +30,7 @@ afterAll(() => {
 describe('falling back from Claude to the built-in rules', () => {
   it('uses Claude when it answers', async () => {
     calls = 0;
-    answer = message(JSON.stringify({ themes: [{ label: 'Delivery', note_ids: ['n0', 'n1', 'n2', 'n3'] }] }));
+    answer = message(JSON.stringify({ themes: [{ label: 'Delivery', note_ids: [1, 2, 3, 4] }] }));
     const r = await AI.cluster(notes);
     expect(calls).toBe(1);
     expect(r.themes).toEqual([{ label: 'Delivery', noteIds: ['n0', 'n1', 'n2', 'n3'] }]);

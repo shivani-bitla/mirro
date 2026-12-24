@@ -4,7 +4,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
 import http from 'node:http';
 
 const notes = ['CI is slow', 'CI flaky', 'Deploys fail', 'Deploys on Friday'].map((text, i) => ({ id: `n${i}`, type: 'sticky', text }));
-const themes = { themes: [{ label: 'Delivery', note_ids: ['n0', 'n1', 'n2', 'n3'] }] };
+const themes = { themes: [{ label: 'Delivery', note_ids: [1, 2, 3, 4] }] };
 const message = (text, stop = 'end_turn') => ({ status: 200, body: {
   id: 'msg_1', type: 'message', role: 'assistant', model: 'kimi-k3.1-pro', stop_reason: stop,
   content: [{ type: 'thinking', thinking: 'Two topics, both about delivery.', signature: 's' }, { type: 'text', text }],
