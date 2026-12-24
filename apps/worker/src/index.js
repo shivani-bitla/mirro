@@ -3,7 +3,7 @@
 // transaction through the sync service, so it is synced to everyone and undoable.
 import pg from 'pg';
 import { poolConfig, openPool, migrate } from '@mirro/shared/node';
-import { clusterChange, diagramChange, summaryChange, bounds, syncOrder, placeInFreeSpace } from '@mirro/shared';
+import { clusterChange, diagramChange, summaryChange, bounds, syncOrder, placeGroups, placeInFreeSpace } from '@mirro/shared';
 import * as AI from './ai.js';
 
 const INTERNAL_TOKEN = process.env.INTERNAL_TOKEN || 'dev-internal-token';
@@ -49,9 +49,9 @@ export async function processJob(pool, job, log = console) {
     await progress(30, `Finding themes in ${notes.length} notes`);
     const { themes, engine, fallback } = await AI.cluster(notes);
     await progress(80, `Arranging ${themes.length} themes`);
-    const change = clusterChange(themes, notes);
+    const change = placeGroups(clusterChange(themes, notes), objects);
     const r = await sync('POST', `/internal/boards/${job.board_id}/actions`, { change, meta: { ...meta, label: `Clustered ${notes.length} notes into ${themes.length} themes` } });
-    result = { actionId: r.actionId, themes: themes.map((t) => ({ label: t.label, count: t.noteIds.length })), engine, fallback };
+    result = { actionId: r.actionId, themes: themes.map((t) => ({ label: t.label, count: t.noteIds.length })), engine, fallback, frameId: r.created.theme0 };
   } else if (job.kind === 'diagram') {
     await progress(30, 'Designing the diagram');
     const d = await AI.diagram(String(input.prompt));

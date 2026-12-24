@@ -152,11 +152,43 @@ export function changeBounds(change) {
   return bounds((change.create || []).filter((c) => c.type !== 'connector'));
 }
 
+const overlaps = (a, b) => a.x < b.x + b.w && a.x + (a.w || 0) > b.x && a.y < b.y + b.h && a.y + (a.h || 0) > b.y;
+const contains = (a, b) => a.x <= b.x && a.y <= b.y && a.x + a.w >= b.x + b.w && a.y + a.h >= b.y + b.h;
+
+/**
+ * Shift a grouping to the nearest free spot straight right of, or straight below, where it
+ * would land. It stays close because these are people's own notes, which they are looking at.
+ * The notes being moved don't count as in the way, nor does a frame with room for all of it.
+ */
+export function placeGroups(change, existing, gap = 48) {
+  const box = changeBounds(change);
+  const moving = new Set(change.update.map((u) => u.id));
+  const others = existing.filter((o) => o.type !== 'connector' && !moving.has(o.id));
+  const free = ([x, y]) => {
+    const spot = { ...box, x, y };
+    return !others.some((o) => overlaps(o, spot) && !(o.type === 'frame' && contains(o, spot)));
+  };
+  const spots = [[box.x, box.y]];
+  for (const o of others) {
+    const right = o.x + (o.w || 0) + gap, below = o.y + (o.h || 0) + gap;
+    if (right > box.x) spots.push([right, box.y]);
+    if (below > box.y) spots.push([box.x, below]);
+  }
+  const far = ([x, y]) => x - box.x + y - box.y;
+  // right of everything is always free, so there is always an answer
+  const [x, y] = spots.sort((a, b) => far(a) - far(b)).find(free);
+  for (const o of [...change.create, ...change.update.map((u) => u.patch)]) {
+    o.x += x - box.x;
+    o.y += y - box.y;
+  }
+  return change;
+}
+
 /** Shift a change set's created objects so they don't overlap anything already on the board. */
 export function placeInFreeSpace(change, existing, gap = 150) {
   const box = changeBounds(change);
   const others = existing.filter((o) => o.type !== 'connector');
-  const hit = others.some((o) => o.x < box.x + box.w && o.x + (o.w || 0) > box.x && o.y < box.y + box.h && o.y + (o.h || 0) > box.y);
+  const hit = others.some((o) => overlaps(o, box));
   if (!hit) return change;
   const b = bounds(others);
   const dx = b.x + b.w + gap - box.x, dy = b.y - box.y;
