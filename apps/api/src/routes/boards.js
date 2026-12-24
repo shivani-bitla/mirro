@@ -1,6 +1,6 @@
 import express from 'express';
 import crypto from 'node:crypto';
-import { ROLES, resolveRole, roleAtLeast } from '@mirro/shared';
+import { MAX_OWNERS, ROLES, canEdit, resolveRole, roleAtLeast, roleOnBoard } from '@mirro/shared';
 import { wrap, HttpError, id, requireBoardRole, sync, disconnectUser, LINK_STATE } from '../lib.js';
 import { createWorkspace } from './auth.js';
 
@@ -11,8 +11,61 @@ export async function createBoard(pool, { workspaceId, userId, title }) {
   return bid;
 }
 
+/** Run `change` in a transaction, one at a time per workspace or board, so that two changes to its owners can't cross. */
+async function changeOwners(pool, table, id, change) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`SELECT 1 FROM ${table} WHERE id = $1 FOR NO KEY UPDATE`, [id]);
+    const out = await change(client);
+    await client.query('COMMIT');
+    return out;
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally { client.release(); }
+}
+
+/** Refuse a new owner beyond the limit. `leaving` is who stops being one. A group that is over it already can still shrink. */
+function limitOwners(owners, added, leaving) {
+  const after = new Set([...owners, added]);
+  after.delete(leaving);
+  if (after.size > MAX_OWNERS && after.size > owners.length) {
+    throw new HttpError(409, 'too_many_owners', `There can be up to ${MAX_OWNERS} owners. Give one of them another role first.`);
+  }
+}
+
+async function workspaceOwners(client, wid) {
+  const { rows } = await client.query("SELECT user_id FROM workspace_members WHERE workspace_id = $1 AND role = 'owner'", [wid]);
+  return rows.map((r) => r.user_id);
+}
+
+/** The owners set on the board itself. Workspace owners own it too, but don't count here. */
+async function boardOwners(client, boardId) {
+  const { rows } = await client.query("SELECT user_id FROM board_members WHERE board_id = $1 AND role = 'owner'", [boardId]);
+  return rows.map((r) => r.user_id);
+}
+
+async function isAdminOwner(pool, wid, uid) {
+  return (await pool.query('SELECT 1 FROM workspaces WHERE id = $1 AND admin_id = $2', [wid, uid])).rowCount > 0;
+}
+
+/** Only admin owners themselves can end their ownership, by handing it over. */
+async function protectAdminOwner(pool, wid, uid) {
+  if (await isAdminOwner(pool, wid, uid)) throw new HttpError(403, 'admin_owner', 'They are the admin owner. Only they can hand that over.');
+}
+
 async function workspaceRole(pool, wid, uid) {
-  const { rows } = await pool.query('SELECT role FROM workspace_members WHERE workspace_id = $1 AND user_id = $2', [wid, uid]);
+  const { rows } = await pool.query(
+    `SELECT wm.role FROM workspace_members wm JOIN workspaces w ON w.id = wm.workspace_id
+     WHERE w.id = $1 AND wm.user_id = $2 AND w.deleted_at IS NULL`, [wid, uid]);
+  return rows[0]?.role || null;
+}
+
+/** Someone's role in the workspace a board belongs to. */
+async function boardWorkspaceRole(pool, boardId, uid) {
+  const { rows } = await pool.query(
+    'SELECT wm.role FROM workspace_members wm JOIN boards b ON b.workspace_id = wm.workspace_id WHERE b.id = $1 AND wm.user_id = $2', [boardId, uid]);
   return rows[0]?.role || null;
 }
 
@@ -81,8 +134,8 @@ export default function boardRoutes(pool) {
   // ---- workspaces ----
   r.get('/workspaces', wrap(async (req, res) => {
     const { rows } = await pool.query(
-      `SELECT w.id, w.name, wm.role FROM workspaces w JOIN workspace_members wm ON wm.workspace_id = w.id
-       WHERE wm.user_id = $1 ORDER BY w.created_at`, [req.user.id]);
+      `SELECT w.id, w.name, w.editors_can_create, wm.role, w.admin_id = wm.user_id AS is_admin FROM workspaces w JOIN workspace_members wm ON wm.workspace_id = w.id
+       WHERE wm.user_id = $1 AND w.deleted_at IS NULL ORDER BY w.created_at`, [req.user.id]);
     res.json({ workspaces: rows });
   }));
 
@@ -92,38 +145,74 @@ export default function boardRoutes(pool) {
     res.status(201).json({ id: wid, name, role: 'owner' });
   }));
 
+  // settings, for owners
+  r.patch('/workspaces/:wid', wrap(async (req, res) => {
+    const { wid } = req.params;
+    if ((await workspaceRole(pool, wid, req.user.id)) !== 'owner') throw new HttpError(403, 'forbidden', 'Only workspace owners can change its settings');
+    const { editors_can_create: editorsCanCreate } = req.body || {};
+    if (typeof editorsCanCreate !== 'boolean') throw new HttpError(400, 'invalid_setting', 'editors_can_create must be true or false');
+    await pool.query('UPDATE workspaces SET editors_can_create = $2 WHERE id = $1', [wid, editorsCanCreate]);
+    res.json({ ok: true, editors_can_create: editorsCanCreate });
+  }));
+
+  // Takes every board in it along. Rows are only marked, with the same time on each, so a mistake can be undone in the database.
+  r.delete('/workspaces/:wid', wrap(async (req, res) => {
+    const { wid } = req.params;
+    if (!(await workspaceRole(pool, wid, req.user.id))) throw new HttpError(404, 'not_found');
+    if (!(await isAdminOwner(pool, wid, req.user.id))) throw new HttpError(403, 'forbidden', 'Only the admin owner can delete this workspace');
+    const { rows } = await pool.query(
+      `WITH gone AS (UPDATE workspaces SET deleted_at = now() WHERE id = $1),
+         boards_gone AS (UPDATE boards SET deleted_at = now() WHERE workspace_id = $1 AND deleted_at IS NULL)
+       SELECT user_id FROM workspace_members WHERE workspace_id = $1
+       UNION
+       SELECT a.user_id FROM board_access a JOIN boards b ON b.id = a.board_id WHERE b.workspace_id = $1`, [wid]);
+    for (const m of rows) disconnectUser(m.user_id);
+    res.json({ ok: true });
+  }));
+
   r.get('/workspaces/:wid/members', wrap(async (req, res) => {
     if (!(await workspaceRole(pool, req.params.wid, req.user.id))) throw new HttpError(404, 'not_found');
     const { rows } = await pool.query(
-      `SELECT u.id, u.name, u.email, u.handle, wm.role FROM workspace_members wm JOIN users u ON u.id = wm.user_id
+      `SELECT u.id, u.name, u.email, u.handle, wm.role, w.admin_id = u.id AS is_admin
+       FROM workspace_members wm JOIN users u ON u.id = wm.user_id JOIN workspaces w ON w.id = wm.workspace_id
        WHERE wm.workspace_id = $1 ORDER BY u.name`, [req.params.wid]);
     res.json({ members: rows });
   }));
 
   r.post('/workspaces/:wid/members', wrap(async (req, res) => {
-    const myRole = await workspaceRole(pool, req.params.wid, req.user.id);
-    if (myRole !== 'owner') throw new HttpError(403, 'forbidden', 'Only workspace owners can add members');
+    const { wid } = req.params;
+    if ((await workspaceRole(pool, wid, req.user.id)) !== 'owner') throw new HttpError(403, 'forbidden', 'Only workspace owners can add members');
     const { email, role = 'editor' } = req.body || {};
     if (!ROLES.includes(role)) throw new HttpError(400, 'invalid_role');
     const { rows } = await pool.query('SELECT id FROM users WHERE email = $1', [(email || '').toLowerCase()]);
     if (!rows[0]) throw new HttpError(404, 'user_not_found', 'No user with that email. Ask them to sign up first, or send a share link.');
-    refuseToLowerSelf(req, rows[0].id, role);
-    await pool.query(
-      `INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1,$2,$3)
-       ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = EXCLUDED.role`, [req.params.wid, rows[0].id, role]);
-    disconnectUser(rows[0].id);
+    const uid = rows[0].id;
+    refuseToLowerSelf(req, uid, role);
+    await changeOwners(pool, 'workspaces', wid, async (client) => {
+      if (role === 'owner') limitOwners(await workspaceOwners(client, wid), uid);
+      else await protectAdminOwner(client, wid, uid);
+      await client.query(
+        `INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1,$2,$3)
+         ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = EXCLUDED.role`, [wid, uid, role]);
+    });
+    disconnectUser(uid);
     res.status(201).json({ ok: true });
   }));
 
-  // the named member becomes owner and the caller an editor, both or neither
+  // The named member becomes owner and the caller an editor, both or neither. From the admin owner, that role goes along.
   r.post('/workspaces/:wid/handover', wrap(async (req, res) => {
     const { wid } = req.params;
-    if ((await workspaceRole(pool, wid, req.user.id)) !== 'owner') throw new HttpError(403, 'forbidden', 'Only workspace owners can hand over ownership');
-    const uid = newOwner(req);
-    if (!(await workspaceRole(pool, wid, uid))) throw new HttpError(404, 'not_a_member', 'Add them to the workspace first');
-    await pool.query(
-      `UPDATE workspace_members SET role = CASE user_id WHEN $2 THEN 'owner' ELSE 'editor' END
-       WHERE workspace_id = $1 AND user_id IN ($2, $3)`, [wid, uid, req.user.id]);
+    let uid;
+    await changeOwners(pool, 'workspaces', wid, async (client) => {
+      if ((await workspaceRole(client, wid, req.user.id)) !== 'owner') throw new HttpError(403, 'forbidden', 'Only workspace owners can hand over ownership');
+      uid = newOwner(req);
+      if (!(await workspaceRole(client, wid, uid))) throw new HttpError(404, 'not_a_member', 'Add them to the workspace first');
+      limitOwners(await workspaceOwners(client, wid), uid, req.user.id);
+      await client.query('UPDATE workspaces SET admin_id = $2 WHERE id = $1 AND admin_id = $3', [wid, uid, req.user.id]);
+      await client.query(
+        `UPDATE workspace_members SET role = CASE user_id WHEN $2 THEN 'owner' ELSE 'editor' END
+         WHERE workspace_id = $1 AND user_id IN ($2, $3)`, [wid, uid, req.user.id]);
+    });
     disconnectUser(uid);
     disconnectUser(req.user.id);
     res.json({ ok: true, role: 'editor' });
@@ -135,13 +224,16 @@ export default function boardRoutes(pool) {
     if ((await workspaceRole(pool, wid, req.user.id)) !== 'owner') throw new HttpError(403, 'forbidden', 'Only workspace owners can remove members');
     if (userId === req.user.id) throw new HttpError(400, 'owner_must_hand_over', "You are the owner, so you can't remove yourself. Hand ownership to someone else first.");
     if (!(await workspaceRole(pool, wid, userId))) throw new HttpError(404, 'not_a_member', 'They are not in this workspace');
-    await pool.query(
-      `WITH board_roles AS (
-         DELETE FROM board_members bm USING boards b WHERE b.id = bm.board_id AND b.workspace_id = $1 AND bm.user_id = $2),
-       link_roles AS (
-         DELETE FROM share_link_members l USING share_links s, boards b
-         WHERE s.token = l.token AND b.id = s.board_id AND b.workspace_id = $1 AND l.user_id = $2)
-       DELETE FROM workspace_members WHERE workspace_id = $1 AND user_id = $2`, [wid, userId]);
+    await changeOwners(pool, 'workspaces', wid, async (client) => {
+      await protectAdminOwner(client, wid, userId);
+      await client.query(
+        `WITH board_roles AS (
+           DELETE FROM board_members bm USING boards b WHERE b.id = bm.board_id AND b.workspace_id = $1 AND bm.user_id = $2),
+         link_roles AS (
+           DELETE FROM share_link_members l USING share_links s, boards b
+           WHERE s.token = l.token AND b.id = s.board_id AND b.workspace_id = $1 AND l.user_id = $2)
+         DELETE FROM workspace_members WHERE workspace_id = $1 AND user_id = $2`, [wid, userId]);
+    });
     disconnectUser(userId);
     res.json({ ok: true });
   }));
@@ -165,7 +257,11 @@ export default function boardRoutes(pool) {
   r.post('/boards', wrap(async (req, res) => {
     const { workspace_id: wid, title = 'Untitled board' } = req.body || {};
     const role = await workspaceRole(pool, wid, req.user.id);
-    if (!role || !roleAtLeast(role, 'editor')) throw new HttpError(403, 'forbidden', 'You cannot create boards in this workspace');
+    if (!canEdit(role)) throw new HttpError(403, 'forbidden', 'You cannot create boards in this workspace');
+    if (role !== 'owner') {
+      const { rows } = await pool.query('SELECT editors_can_create FROM workspaces WHERE id = $1', [wid]);
+      if (!rows[0].editors_can_create) throw new HttpError(403, 'only_owners_create', 'Only owners can create boards in this workspace');
+    }
     const bid = await createBoard(pool, { workspaceId: wid, userId: req.user.id, title: String(title).slice(0, 120) });
     res.status(201).json({ id: bid, title });
   }));
@@ -191,18 +287,19 @@ export default function boardRoutes(pool) {
   // ---- board members ----
   r.get('/boards/:boardId/members', requireBoardRole(pool, 'viewer'), wrap(async (req, res) => {
     const { rows } = await pool.query(
-      `SELECT u.id, u.name, u.handle, u.email, m.role, m.source, m.via_link, m.expires_at FROM (
-         SELECT user_id, role, 'board' AS source, via_link, expires_at FROM board_access WHERE board_id = $1
-         UNION ALL
-         SELECT wm.user_id, wm.role, 'workspace', FALSE, NULL FROM workspace_members wm JOIN boards b ON b.workspace_id = wm.workspace_id WHERE b.id = $1
-       ) m JOIN users u ON u.id = m.user_id ORDER BY u.name, u.id, m.source`, [req.params.boardId]);
-    // collapse to strongest role per user (the workspace one if they are equal: a board can't lower it)
-    const byUser = new Map();
-    for (const row of rows) {
-      const prev = byUser.get(row.id);
-      if (!prev || roleAtLeast(row.role, prev.role)) byUser.set(row.id, row);
-    }
-    const members = [...byUser.values()].map((m) => ({ ...m, email: req.role === 'owner' ? m.email : undefined }));
+      `SELECT u.id, u.name, u.handle, u.email, wm.role AS workspace_role, a.role AS board_role, a.via_link, a.expires_at
+       FROM (SELECT * FROM board_access WHERE board_id = $1) a
+       FULL JOIN (SELECT m.user_id, m.role FROM workspace_members m JOIN boards b ON b.workspace_id = m.workspace_id WHERE b.id = $1) wm USING (user_id)
+       JOIN users u ON u.id = user_id ORDER BY u.name, u.id`, [req.params.boardId]);
+    const members = rows.map(({ board_role: boardRole, via_link: viaLink, expires_at: expiresAt, email, ...m }) => {
+      const role = roleOnBoard({ workspaceRole: m.workspace_role, boardRole, viaLink });
+      // where the role comes from: the workspace, or this board (set by an owner, or through a link that adds to it)
+      const fromBoard = m.workspace_role !== 'owner' && Boolean(boardRole) && !(viaLink && role === m.workspace_role);
+      return {
+        ...m, email: req.role === 'owner' ? email : undefined,
+        role, source: fromBoard ? 'board' : 'workspace', via_link: fromBoard && viaLink, expires_at: fromBoard ? expiresAt : null,
+      };
+    });
     res.json({ members });
   }));
 
@@ -212,10 +309,16 @@ export default function boardRoutes(pool) {
     const { rows } = await pool.query('SELECT id FROM users WHERE email = $1 OR id = $2', [(email || '').toLowerCase(), uid || '']);
     if (!rows[0]) throw new HttpError(404, 'user_not_found', 'No user with that email. Send them a share link instead.');
     refuseToLowerSelf(req, rows[0].id, role);
-    await pool.query(
-      `INSERT INTO board_members (board_id, user_id, role) VALUES ($1,$2,$3)
-       ON CONFLICT (board_id, user_id) DO UPDATE SET role = EXCLUDED.role`, [req.params.boardId, rows[0].id, role]);
-    // a role the owner gives replaces the one from a link, so it can be lower and outlives the link
+    if (role !== 'owner' && (await boardWorkspaceRole(pool, req.params.boardId, rows[0].id)) === 'owner') {
+      throw new HttpError(400, 'workspace_owner', 'They own this workspace, so they are always an owner of its boards.');
+    }
+    await changeOwners(pool, 'boards', req.params.boardId, async (client) => {
+      if (role === 'owner') limitOwners(await boardOwners(client, req.params.boardId), rows[0].id);
+      await client.query(
+        `INSERT INTO board_members (board_id, user_id, role) VALUES ($1,$2,$3)
+         ON CONFLICT (board_id, user_id) DO UPDATE SET role = EXCLUDED.role`, [req.params.boardId, rows[0].id, role]);
+    });
+    // a role the owner gives replaces the one from a link, so it outlives the link
     await forgetLinks(pool, req.params.boardId, rows[0].id);
     // make open sockets reconnect with their new rights
     disconnectUser(rows[0].id);
@@ -227,17 +330,21 @@ export default function boardRoutes(pool) {
     const { boardId } = req.params;
     const uid = newOwner(req);
     if (!(await resolveRole(pool, boardId, uid))) throw new HttpError(404, 'not_a_member', 'Invite them to the board first');
-    await pool.query(
-      `WITH new_owner AS (
-         INSERT INTO board_members (board_id, user_id, role) VALUES ($1,$2,'owner')
-         ON CONFLICT (board_id, user_id) DO UPDATE SET role = 'owner')
-       UPDATE board_members SET role = 'editor' WHERE board_id = $1 AND user_id = $3`, [boardId, uid, req.user.id]);
+    await changeOwners(pool, 'boards', boardId, async (client) => {
+      limitOwners(await boardOwners(client, boardId), uid, req.user.id);
+      await client.query(
+        `WITH new_owner AS (
+           INSERT INTO board_members (board_id, user_id, role) VALUES ($1,$2,'owner')
+           ON CONFLICT (board_id, user_id) DO UPDATE SET role = 'owner')
+         UPDATE board_members SET role = 'editor' WHERE board_id = $1 AND user_id = $3`, [boardId, uid, req.user.id]);
+    });
     await forgetLinks(pool, boardId, uid);
     disconnectUser(uid);
     disconnectUser(req.user.id);
     res.json({ ok: true, role: await resolveRole(pool, boardId, req.user.id) });
   }));
 
+  // someone in the workspace falls back to their role there
   r.delete('/boards/:boardId/members/:userId', requireBoardRole(pool, 'owner'), wrap(async (req, res) => {
     if (req.params.userId === req.user.id) throw new HttpError(400, 'cannot_remove_self');
     await pool.query('DELETE FROM board_members WHERE board_id = $1 AND user_id = $2', [req.params.boardId, req.params.userId]);
@@ -255,8 +362,16 @@ export default function boardRoutes(pool) {
   r.get('/boards/:boardId/share-links', requireBoardRole(pool, 'owner'), wrap(async (req, res) => {
     const { rows } = await pool.query(
       `SELECT s.token, s.role, s.created_at, s.expires_at, count(u.id)::int AS joined,
-         COALESCE(json_agg(json_build_object('id', u.id, 'name', u.name) ORDER BY l.joined_at) FILTER (WHERE u.id IS NOT NULL), '[]') AS people
-       FROM share_links s LEFT JOIN share_link_members l ON l.token = s.token LEFT JOIN users u ON u.id = l.user_id
+         COALESCE(json_agg(json_build_object('id', u.id, 'name', u.name, 'keeps',
+           -- whether they can still open the board without this link
+           EXISTS (SELECT 1 FROM board_members bm WHERE bm.board_id = s.board_id AND bm.user_id = u.id)
+           OR EXISTS (SELECT 1 FROM workspace_members wm WHERE wm.workspace_id = b.workspace_id AND wm.user_id = u.id)
+           OR EXISTS (SELECT 1 FROM share_link_members ol JOIN share_links o ON o.token = ol.token
+                      WHERE ol.user_id = u.id AND o.board_id = s.board_id AND o.token <> s.token
+                        AND o.revoked_at IS NULL AND (o.expires_at IS NULL OR o.expires_at > now()))
+         ) ORDER BY l.joined_at) FILTER (WHERE u.id IS NOT NULL), '[]') AS people
+       FROM share_links s JOIN boards b ON b.id = s.board_id
+       LEFT JOIN share_link_members l ON l.token = s.token LEFT JOIN users u ON u.id = l.user_id
        WHERE s.board_id = $1 AND s.revoked_at IS NULL GROUP BY s.token ORDER BY s.created_at DESC`, [req.params.boardId]);
     res.json({ links: rows });
   }));
@@ -307,18 +422,16 @@ export default function boardRoutes(pool) {
       if (await resolveRole(pool, bid, req.user.id)) return res.json({ board_id: bid });
       throw new HttpError(410, 'link_expired', 'This share link has expired. Ask the board owner for a new one.');
     }
-    // nothing to add for someone whose own role is already as strong
-    const { rows: own } = await pool.query(
-      `SELECT role FROM board_members WHERE board_id = $1 AND user_id = $2
-       UNION ALL
-       SELECT wm.role FROM workspace_members wm JOIN boards b ON b.workspace_id = wm.workspace_id WHERE b.id = $1 AND wm.user_id = $2`,
-      [bid, req.user.id]);
+    // nothing to add for someone whose role an owner set on this board, or whose workspace role is already as strong
+    const { rows: [set] } = await pool.query('SELECT role FROM board_members WHERE board_id = $1 AND user_id = $2', [bid, req.user.id]);
     let joined = false; // for the first time, so the board can say what the link allows
-    if (!own.some((m) => roleAtLeast(m.role, role))) {
+    if (!set && !roleAtLeast(await boardWorkspaceRole(pool, bid, req.user.id), role)) {
       const added = await pool.query('INSERT INTO share_link_members (token, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [req.params.token, req.user.id]);
       joined = added.rowCount > 0;
     }
-    res.json({ board_id: bid, joined });
+    // a role an owner set stays as it is, also when the link offers more
+    const mine = await resolveRole(pool, bid, req.user.id);
+    res.json({ board_id: bid, joined, ...(roleAtLeast(mine, role) ? {} : { limited_to: mine }) });
   }));
 
   return r;

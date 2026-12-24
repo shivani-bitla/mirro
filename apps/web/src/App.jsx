@@ -6,22 +6,31 @@ import Board from './ui/Board.jsx';
 import Account from './ui/Account.jsx';
 import ShareLink from './ui/ShareLink.jsx';
 import { ba } from './api.js';
+import { openEarly } from './board/open.js';
 
-/** Eval and deep links: #/b/<id>?token=<jwt> signs in with that token. Returns whether there was one. */
+/** Eval and deep links: #/b/<id>?token=<jwt> signs this tab in with that token. Returns whether there was one. */
 function takeLinkToken() {
   const m = location.hash.match(/[?&]token=([^&]+)/);
   if (!m) return false;
-  auth.token = decodeURIComponent(m[1]);
+  auth.useLink(decodeURIComponent(m[1]));
   history.replaceState(null, '', location.hash.replace(/[?&]token=[^&]+/, ''));
   return true;
 }
 takeLinkToken(); // before the first sign-in check, which would otherwise restore an earlier account
 
+const boardInHash = () => location.hash.match(/^#\/b\/([A-Za-z0-9_-]+)/)?.[1];
+if (boardInHash()) openEarly(boardInHash());
+
 function useHash(onLinkToken) {
   const [hash, setHash] = useState(location.hash.slice(1) || '/');
   useEffect(() => {
+    let board = boardInHash();
     const on = () => {
-      if (takeLinkToken()) onLinkToken();
+      const signsIn = takeLinkToken();
+      // not for a link within the board that is already open, such as one to a comment
+      if (boardInHash() && (boardInHash() !== board || signsIn)) openEarly(boardInHash());
+      board = boardInHash();
+      if (signsIn) onLinkToken();
       setHash(location.hash.slice(1) || '/');
     };
     window.addEventListener('hashchange', on);
@@ -35,20 +44,29 @@ export const go = (path) => { location.hash = path; };
 export default function App() {
   const [user, setUser] = useState(null);
   const [checked, setChecked] = useState(false);
+  const [unreachable, setUnreachable] = useState(false);
   const latest = useRef(0);
 
   const refresh = useCallback(async () => {
     const mine = ++latest.current;
     const hadToken = Boolean(auth.token);
-    let found = { token: null, user: null };
+    let found = null, failed = null;
     try {
       // without a token: back from an OAuth provider, or a Better Auth cookie is still valid
-      found = hadToken ? { token: auth.token, user: (await api('/auth/me')).user } : await api('/auth/token');
-    } catch { /* not signed in */ }
+      found = await api(hadToken ? '/auth/me' : '/auth/token');
+    } catch (e) { failed = e; }
     if (mine !== latest.current) return; // a token link was opened meanwhile, and it wins
-    auth.token = found.token;
-    setUser(found.user);
-    if (!hadToken && found.user) {
+    if (hadToken && failed) {
+      // only the api can say a token is no good; when it can't be reached, keep it and wait
+      if (failed.status === 401) auth.drop();
+      else setUnreachable(true);
+      setTimeout(() => mine === latest.current && refresh(), failed.status === 401 ? 0 : 3000);
+      return;
+    }
+    setUnreachable(false);
+    if (!hadToken && found) auth.signIn(found.token);
+    setUser(found?.user || null);
+    if (!hadToken && found) {
       if (/^#\/auth\/done/.test(location.hash)) location.hash = sessionStorage.getItem('mirro.returnTo') || '/';
       sessionStorage.removeItem('mirro.returnTo');
     }
@@ -57,7 +75,7 @@ export default function App() {
   useEffect(() => { refresh(); }, [refresh]);
   const hash = useHash(useCallback(() => { setChecked(false); refresh(); }, [refresh]));
 
-  if (!checked) return <div className="center muted">Loading…</div>;
+  if (!checked) return <div className="center muted">{unreachable ? "Can't reach Mirro right now. Trying again…" : 'Loading…'}</div>;
   const share = hash.match(/^\/s\/([A-Za-z0-9_-]+)/);
   if (!user) {
     // remember where to go after an OAuth round trip (e.g. a share link)
@@ -69,7 +87,14 @@ export default function App() {
   }
   if (share) return <ShareLink key={share[1]} token={share[1]} user={user} />;
   const b = hash.match(/^\/b\/([A-Za-z0-9_-]+)/);
-  const logout = async () => { await ba('/sign-out', {}).catch(() => {}); auth.token = null; setUser(null); go('/'); };
+  const logout = async () => {
+    const viaLink = Boolean(auth.linkToken);
+    if (!viaLink) await ba('/sign-out', {}).catch(() => {});
+    auth.drop();
+    setUser(null);
+    go('/');
+    if (viaLink) { setChecked(false); refresh(); } // back to the person's own account, if they have one here
+  };
   if (/^\/account/.test(hash)) return <Account user={user} onLogout={logout} />;
   if (/^\/auth\//.test(hash)) { go(sessionStorage.getItem('mirro.returnTo') || '/'); return null; }
   if (b) return <Board key={b[1]} boardId={b[1]} user={user} onLogout={logout} />;

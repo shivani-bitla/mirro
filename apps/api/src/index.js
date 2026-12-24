@@ -6,10 +6,9 @@ import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import pg from 'pg';
 import httpProxy from 'http-proxy';
-import { migrate, poolConfig } from '@mirro/shared/node';
-import { authMiddleware, HttpError } from './lib.js';
+import { migrate, openPool } from '@mirro/shared/node';
+import { authMiddleware, HttpError, wrap } from './lib.js';
 import { toNodeHandler } from 'better-auth/node';
 import authRoutes, { ensureMirroUser } from './routes/auth.js';
 import { createAuth } from './betterAuth.js';
@@ -20,14 +19,14 @@ import evalRoutes from './routes/eval.js';
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 export async function startApi({ port = Number(process.env.API_PORT || process.env.PORT || 4000), log = console } = {}) {
-  const pool = new pg.Pool(poolConfig());
+  const pool = openPool();
   if (process.env.SKIP_MIGRATE !== '1') await migrate(pool);
   const { auth: betterAuthInstance } = await createAuth(pool, { onUserCreated: (u) => ensureMirroUser(pool, u) });
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', true);
   // Better Auth reads the raw body itself, so it is mounted before express.json()
-  app.all('/api/ba/*', toNodeHandler(betterAuthInstance));
+  app.all('/api/ba/*', wrap(toNodeHandler(betterAuthInstance)));
   app.use(express.json({ limit: '2mb' }));
   app.use((req, res, next) => {
     // the API is used cross-origin by tests and by a separately hosted client

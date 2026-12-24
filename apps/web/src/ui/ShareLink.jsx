@@ -7,6 +7,7 @@ import { api } from '../api.js';
 import Login from './Login.jsx';
 import { Logo } from './icons.jsx';
 import { Avatar, Menu, ROLE_CAN, dayAndTime, roleLabel, timeLeft } from './kit.jsx';
+import { toast } from './overlays.jsx';
 
 export const ROLE_ICON = { editor: PencilLine, commenter: MessageSquare, viewer: Eye };
 const SOON_MS = 3600_000;
@@ -24,8 +25,10 @@ export default function ShareLink({ token, user, onAuthed }) {
   useEffect(() => {
     if (!user) return;
     api(`/share/${token}/join`, { method: 'POST' })
-      // replaces this page, so Back doesn't join again
-      .then(({ board_id: id, joined }) => location.replace(`#/b/${id}${joined ? '?joined' : ''}`))
+      .then(({ board_id: id, joined, limited_to: role }) => {
+        location.replace(`#/b/${id}${joined ? '?joined' : ''}`); // replaces this page, so Back doesn't join again
+        if (role) toast(`You ${roleLabel(role).toLowerCase()} here. An owner set that for you, so the link doesn't change it.`);
+      })
       .catch(setRefused);
   }, [token, user]);
 

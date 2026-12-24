@@ -44,7 +44,7 @@ export async function exportPDF(objs, get, name) {
   const pdf = new jsPDF({ orientation: landscape ? 'landscape' : 'portrait', unit: 'pt', format: 'a4' });
   const pw = pdf.internal.pageSize.getWidth(), ph = pdf.internal.pageSize.getHeight();
   const s = Math.min((pw - 40) / c.width, (ph - 40) / c.height);
-  pdf.addImage(c.toDataURL('image/png'), 'PNG', (pw - c.width * s) / 2, (ph - c.height * s) / 2, c.width * s, c.height * s);
+  pdf.addImage(c.toDataURL('image/png'), 'PNG', (pw - c.width * s) / 2, (ph - c.height * s) / 2, c.width * s, c.height * s, undefined, 'FAST'); // lossless; without it, a board is 24 MB
   pdf.save(`${name}.pdf`);
 }
 

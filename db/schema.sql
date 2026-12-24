@@ -16,12 +16,23 @@ CREATE TABLE IF NOT EXISTS workspaces (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS editors_can_create BOOLEAN NOT NULL DEFAULT TRUE; -- boards; owners always can
+ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+-- The admin owner: the one owner who can delete the workspace. Always also an 'owner' in workspace_members.
+ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS admin_id TEXT REFERENCES users(id);
+
 CREATE TABLE IF NOT EXISTS workspace_members (
   workspace_id TEXT REFERENCES workspaces(id) ON DELETE CASCADE,
   user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
   role TEXT NOT NULL CHECK (role IN ('owner','editor','commenter','viewer')),
   PRIMARY KEY (workspace_id, user_id)
 );
+
+-- Workspaces from before there was an admin owner: whoever created it, or if they handed it over, the owner with the oldest account.
+UPDATE workspaces w SET admin_id = (
+  SELECT m.user_id FROM workspace_members m JOIN users u ON u.id = m.user_id WHERE m.workspace_id = w.id AND m.role = 'owner'
+  ORDER BY m.user_id = w.created_by DESC, u.created_at, u.id LIMIT 1)
+WHERE admin_id IS NULL;
 
 CREATE TABLE IF NOT EXISTS boards (
   id TEXT PRIMARY KEY,
@@ -61,9 +72,9 @@ CREATE TABLE IF NOT EXISTS share_link_members (
 );
 CREATE INDEX IF NOT EXISTS share_link_members_user_idx ON share_link_members (user_id);
 
--- Everyone who can open a board right now without being in its workspace: the strongest of
--- their own role and the links they joined through that still work. Read access from here,
--- not from board_members.
+-- Everyone who can open a board right now without being in its workspace: with the role set
+-- for them on the board, or else the strongest of the links they joined through that still
+-- work. Read access from here, not from board_members.
 CREATE OR REPLACE VIEW board_access AS
   SELECT DISTINCT ON (board_id, user_id) board_id, user_id, role, via_link, expires_at FROM (
     SELECT board_id, user_id, role, FALSE AS via_link, NULL::timestamptz AS expires_at FROM board_members
@@ -71,7 +82,7 @@ CREATE OR REPLACE VIEW board_access AS
     SELECT s.board_id, l.user_id, s.role, TRUE, s.expires_at FROM share_link_members l JOIN share_links s ON s.token = l.token
     WHERE s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > now())
   ) a
-  ORDER BY board_id, user_id, array_position(ARRAY['viewer','commenter','editor','owner'], role) DESC, via_link, expires_at DESC NULLS FIRST;
+  ORDER BY board_id, user_id, via_link, array_position(ARRAY['viewer','commenter','editor','owner'], role) DESC, expires_at DESC NULLS FIRST;
 
 -- CRDT persistence: one compacted snapshot per board plus an append-only log of
 -- incremental Yjs updates written since. Loading = snapshot + every log row

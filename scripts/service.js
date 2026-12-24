@@ -1,6 +1,5 @@
 // Container entrypoint: MIRRO_SERVICE=api|sync|worker|all picks what this container runs.
-import pg from 'pg';
-import { ensureSecrets, poolConfig } from '@mirro/shared/node';
+import { ensureSecrets, openPool, waitForDatabase } from '@mirro/shared/node';
 
 const which = process.env.MIRRO_SERVICE || 'all';
 const files = { api: '../apps/api/src/index.js', sync: '../apps/sync/src/index.js', worker: '../apps/worker/src/index.js', all: './start-all.js' };
@@ -10,7 +9,8 @@ if (!files[which]) {
 }
 // The services read their secrets when they are imported, so fill them in first.
 if (process.env.DATABASE_URL) {
-  const pool = new pg.Pool({ ...poolConfig(), max: 1 });
+  const pool = openPool({ max: 1 });
+  await waitForDatabase(pool);
   const generated = await ensureSecrets(pool);
   await pool.end();
   if (generated.length) console.log(`[${which}] using generated secrets from the database: ${generated.join(', ')}`);

@@ -101,4 +101,10 @@ test('the owner picks the moment a link ends, and keeps someone who joined', asy
   await expect(rows).toHaveCount(0);
   const board = await request.get(`/api/boards/${s.board_id}`, auth(guest.token));
   expect((await board.json()).role).toBe('commenter');
+
+  // the owner has set that role now, so a stronger link doesn't raise it, and says so
+  const edit = await s.makeLink({ role: 'editor' });
+  await page.goto(`/#/s/${edit.token}?token=${guest.token}`);
+  await expect(page.locator('.toast')).toHaveText("You can comment here. An owner set that for you, so the link doesn't change it.");
+  await expect(page.locator('.topbar .pill')).toHaveText('Can comment');
 });

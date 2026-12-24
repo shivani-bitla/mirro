@@ -1,28 +1,44 @@
-import React, { useEffect, useMemo, useState, useCallback } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { ArrowUp, Check, CornerDownRight, RotateCcw, X } from 'lucide-react';
 import { api } from '../api.js';
 import { Avatar, Time } from './kit.jsx';
+import { MicButton } from './Mic.jsx';
+import { endVoice } from './voice.js';
 
 const TYPE_LABEL = { sticky: 'Sticky note', rect: 'Rectangle', ellipse: 'Ellipse', text: 'Text', connector: 'Connector', frame: 'Frame' };
 
-export default function CommentsPanel({ boardId, role, me, selection, store, onFocus, onCounts, hidden, bell }) {
+export default function CommentsPanel({ boardId, role, me, selection, store, onFocus, onCounts, hidden }) {
   const [comments, setComments] = useState([]);
   const [members, setMembers] = useState([]);
   const [draft, setDraft] = useState('');
+  const draftBox = useRef(null);
   const [replyTo, setReplyTo] = useState(null);
   const [showResolved, setShowResolved] = useState(false);
   const [err, setErr] = useState(null);
   const canComment = role !== 'viewer';
   const target = selection.length === 1 ? selection[0] : null;
 
-  const load = useCallback(() => api(`/boards/${boardId}/comments`).then((r) => setComments(r.comments)).catch(() => {}), [boardId]);
-  // also when the bell rings, so that a comment is here by the time its notification is clicked
-  useEffect(() => { load(); }, [load, bell]);
+  const latest = useRef(0);
+  const load = useCallback(() => {
+    const n = ++latest.current; // answers can arrive out of order: only the newest one counts
+    api(`/boards/${boardId}/comments`).then((r) => n === latest.current && setComments(r.comments)).catch(() => {});
+  }, [boardId]);
   useEffect(() => {
     api(`/boards/${boardId}/members`).then((r) => setMembers(r.members)).catch(() => {});
-    const t = setInterval(load, 5000);
-    return () => clearInterval(t);
-  }, [boardId, load]);
+  }, [boardId]);
+  // The server says when comments change. We may miss that, so also look after every
+  // (re)connect, and on a slow timer that speeds up while there is no connection.
+  useEffect(() => {
+    let timer;
+    const check = () => {
+      clearTimeout(timer);
+      timer = setTimeout(check, store.synced ? 60_000 : 10_000);
+      load();
+    };
+    check();
+    const off = store.on((type) => (type === 'comments' || (type === 'status' && store.synced)) && check());
+    return () => { clearTimeout(timer); off(); };
+  }, [store, load]);
 
   useEffect(() => {
     const m = new Map();
@@ -43,6 +59,7 @@ export default function CommentsPanel({ boardId, role, me, selection, store, onF
   const submit = async (e) => {
     e.preventDefault();
     if (!draft.trim()) return;
+    endVoice(draftBox.current);
     setErr(null);
     try {
       await api(`/boards/${boardId}/comments`, { method: 'POST', body: { body: draft, object_id: replyTo ? undefined : target, parent_id: replyTo?.id } });
@@ -113,8 +130,9 @@ export default function CommentsPanel({ boardId, role, me, selection, store, onF
             </div>
           )}
           <div className="composer-box">
-            <textarea rows={2} aria-label="Comment" placeholder={replyTo ? 'Write a reply' : target ? 'Comment on this object' : 'Comment on the board'} value={draft}
+            <textarea ref={draftBox} rows={2} aria-label="Comment" placeholder={replyTo ? 'Write a reply' : target ? 'Comment on this object' : 'Comment on the board'} value={draft}
               onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) submit(e); }} />
+            {!hidden && <MicButton box={draftBox} />}
             <button className="primary send" aria-label="Post comment" title="Post (Ctrl Enter)" disabled={!draft.trim()}><ArrowUp size={16} /></button>
           </div>
           {err && <div className="error small">{err}</div>}

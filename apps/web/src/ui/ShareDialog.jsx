@@ -26,6 +26,9 @@ async function askEnd({ value = Date.now() + 168 * HOUR, ...opts } = {}) {
   return at && new Date(at).toISOString();
 }
 
+// workspace owners own every board in it, so there is nothing to set for them
+const canSetRole = (m) => (m.workspace_role ? m.workspace_role !== 'owner' : m.source === 'board');
+
 export default function ShareDialog({ boardId, me, onClose }) {
   const [members, setMembers] = useState([]);
   const [links, setLinks] = useState([]);
@@ -36,7 +39,8 @@ export default function ShareDialog({ boardId, me, onClose }) {
   const [msg, setMsg] = useState(null);
   const load = useCallback(() => {
     api(`/boards/${boardId}/members`).then((r) => setMembers(r.members));
-    api(`/boards/${boardId}/share-links`).then((r) => setLinks(r.links));
+    // an api from before links listed their people only counts them
+    api(`/boards/${boardId}/share-links`).then((r) => setLinks(r.links.map((l) => ({ people: l.joined ? [{ name: 'Someone' }] : [], ...l }))));
   }, [boardId]);
   const live = links.filter((l) => !isPast(l.expires_at));
   const ended = links.filter((l) => isPast(l.expires_at));
@@ -53,9 +57,11 @@ export default function ShareDialog({ boardId, me, onClose }) {
     } catch (e2) { setMsg({ text: e2.message, bad: true }); }
   };
   const setRole = async (m, role) => {
-    await api(`/boards/${boardId}/members`, { method: 'POST', body: { user_id: m.id, role } });
-    if (m.via_link) setMsg({ text: `${m.name} ${roleLabel(role).toLowerCase()} from now on, also after the link ends.` });
-    load();
+    try {
+      await api(`/boards/${boardId}/members`, { method: 'POST', body: { user_id: m.id, role } });
+      setMsg(m.via_link ? { text: `${m.name} ${roleLabel(role).toLowerCase()} from now on, also after the link ends.` } : null);
+      load();
+    } catch (e) { setMsg({ text: e.message, bad: true }); }
   };
   const handOver = async (m) => {
     const keepsRole = members.find((x) => x.id === me.id)?.source === 'workspace';
@@ -104,9 +110,12 @@ export default function ShareDialog({ boardId, me, onClose }) {
     } catch (e) { setMsg({ text: e.message, bad: true }); }
   };
   const revoke = async (l) => {
-    const ok = !l.joined || isPast(l.expires_at) || await askConfirm({
+    const { leaving, staying } = joinedWith(l);
+    const ok = !l.people.length || isPast(l.expires_at) || await askConfirm({
       title: 'Revoke this link?',
-      body: `It stops working now and can't be turned on again. ${joinedWith(l)} joined with it and will lose access at once. To keep someone, press Keep access next to their name first.`,
+      body: `It stops working now and can't be turned on again. ${leaving.length
+        ? `${names(leaving)} joined with it and will lose access at once. To keep someone, press Keep access next to their name first.`
+        : `${names(staying)} joined with it, and can still open the board without it.`}`,
       action: 'Revoke link',
     });
     if (!ok) return;
@@ -134,14 +143,13 @@ export default function ShareDialog({ boardId, me, onClose }) {
         <button type="button" onClick={newLink}><Plus size={16} />Create link</button>
       </div>
       <p className="muted">
-        Anyone who opens it and signs in can {ROLE_CAN[linkRole]}, until {dayAndTime(endsAt(linkEnd))}. Then the link stops and they lose access.
+        Anyone who opens it and signs in can {ROLE_CAN[linkRole]}, until {dayAndTime(endsAt(linkEnd))}. Then the link stops and they lose access. If you set someone's role below, that counts instead.
       </p>
       {links.length > 0 && (
         <ul className="people links">
           {live.map((l) => (
             <LinkRow key={l.token} link={l} title={`${roleLabel(l.role)}${l.expires_at ? ` until ${dayAndTime(l.expires_at)}` : ', with no end date'}`}
-              detail={`${l.expires_at ? timeLeft(l.expires_at) : 'It works until you set an end date or revoke it'}. ${
-                l.joined ? `${joinedWith(l)} joined, and lose${l.joined === 1 ? 's' : ''} access when it ends.` : 'Nobody has joined with it yet.'}`}>
+              detail={`${l.expires_at ? timeLeft(l.expires_at) : 'It works until you set an end date or revoke it'}. ${whoJoined(l)}`}>
               <button type="button" className="copy" onClick={() => copyOrShow(l.token)}>{copied === l.token ? <><Check size={16} />Copied</> : <><Copy size={16} />Copy link</>}</button>
               <button type="button" className="link" onClick={() => setEnd(l, { value: l.expires_at || undefined })}>{l.expires_at ? 'Change' : 'Set'} end date</button>
               <button type="button" className="link" onClick={() => revoke(l)}>Revoke</button>
@@ -149,7 +157,7 @@ export default function ShareDialog({ boardId, me, onClose }) {
           ))}
           {ended.map((l) => (
             <LinkRow key={l.token} link={l} ended title={`Expired ${dayAndTime(l.expires_at)}`}
-              detail={`${roleLabel(l.role)}. ${l.joined ? `${joinedWith(l)} lost access. Turning the link on again lets them back in.` : 'Nobody joined with it.'}`}>
+              detail={`${roleLabel(l.role)}. ${whoLeft(l)}`}>
               <button type="button" className="link" onClick={() => setEnd(l, { title: 'Turn this link on again?', label: 'Until', action: 'Turn on again' })}>Turn on again</button>
               <button type="button" className="link" onClick={() => revoke(l)}>Delete</button>
             </LinkRow>
@@ -162,18 +170,18 @@ export default function ShareDialog({ boardId, me, onClose }) {
         {members.map((m) => (
           <li key={m.id}>
             <Avatar id={m.id} name={m.name} size={34} />
-            <span className="who"><b>{m.name}{m.id === me.id ? ' (you)' : ''}</b><span className="muted small">{m.email || `@${m.handle}`}{m.source === 'workspace' ? ' · from the workspace' : ''}</span>
+            <span className="who"><b>{m.name}{m.id === me.id ? ' (you)' : ''}</b><span className="muted small">{m.email || `@${m.handle}`}{m.source === 'workspace' ? ' · from the workspace' : m.workspace_role ? ` · in the workspace: ${roleLabel(m.workspace_role).toLowerCase()}` : ''}</span>
               {m.via_link && (
                 <span className="muted small by-link">By link{m.expires_at && `, ${timeLeft(m.expires_at)}`}
-                  <button type="button" className="link" aria-label={`Keep access for ${m.name}`} title="So that they stay after the link ends" onClick={() => setRole(m, m.role)}>Keep access</button>
+                  <button type="button" className="link" aria-label={`Keep access for ${m.name}`} title="Keep this role after the link ends" onClick={() => setRole(m, m.role)}>Keep access</button>
                 </span>
               )}
             </span>
-            {m.source === 'board' && m.id !== me.id
-              ? <RoleSelect className="quiet" value={m.role} onChange={(role) => setRole(m, role)} />
+            {canSetRole(m) && m.id !== me.id
+              ? <RoleSelect className="quiet" aria-label={`Role of ${m.name} on this board`} inherited={m.workspace_role} value={m.source === 'workspace' ? '' : m.role} onChange={(role) => (role ? setRole(m, role) : removeMember(m))} />
               : <span className="muted">{roleLabel(m.role)}</span>}
             {m.id !== me.id && <button type="button" className="link" aria-label={`Hand this board to ${m.name}`} onClick={() => handOver(m)}>Hand over</button>}
-            {m.source === 'board' && m.id !== me.id && <button type="button" className="link" onClick={() => removeMember(m)}>Remove</button>}
+            {m.source === 'board' && !m.workspace_role && m.id !== me.id && <button type="button" className="link" onClick={() => removeMember(m)}>Remove</button>}
           </li>
         ))}
       </ul>
@@ -181,7 +189,24 @@ export default function ShareDialog({ boardId, me, onClose }) {
   );
 }
 
-const joinedWith = (l) => (l.people ? nameList(l.people.map((p) => p.name)) : l.joined === 1 ? '1 person' : `${l.joined} people`);
+const names = (people) => nameList(people.map((p) => p.name));
+/** The people who joined with a link: those who can only open the board through it, and those with another way in. */
+const joinedWith = (l) => ({ leaving: l.people.filter((p) => !p.keeps), staying: l.people.filter((p) => p.keeps) });
+
+function whoJoined(l) {
+  const { leaving, staying } = joinedWith(l);
+  if (!l.people.length) return 'Nobody has joined with it yet.';
+  return [
+    leaving.length && `${names(leaving)} joined, and lose${leaving.length === 1 ? 's' : ''} access when it ends.`,
+    staying.length && `${names(staying)} joined, and can still open the board without it.`,
+  ].filter(Boolean).join(' ');
+}
+
+function whoLeft(l) {
+  const { leaving } = joinedWith(l);
+  if (!l.people.length) return 'Nobody joined with it.';
+  return leaving.length ? `${names(leaving)} lost access. Turning the link on again lets them back in.` : `${names(l.people)} joined, and can still open the board.`;
+}
 
 /** One share link in words: what it allows and until when, then who came in with it. Its actions are the children. */
 function LinkRow({ link, title, detail, ended = false, children }) {

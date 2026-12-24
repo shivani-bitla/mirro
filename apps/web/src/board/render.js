@@ -66,6 +66,12 @@ export function layoutText(o, pad) {
   return hit;
 }
 
+/** How tall a text object has to be to show all of its text. */
+export function textHeight(o) {
+  const { lines, size } = layoutText(o, 4);
+  return Math.ceil(lines.length * size * 1.25 + 8);
+}
+
 export const frameTitle = (o) => Math.max(16, Math.min(28, o.w / 20)); // px
 
 function roundRect(ctx, x, y, w, h, r) {

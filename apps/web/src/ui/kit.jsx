@@ -41,9 +41,11 @@ export const ROLE_CAN = {
   viewer: 'look around and read comments, but not change anything',
 };
 
-export function RoleSelect({ value, onChange, roles = ROLES, ...rest }) {
+/** For someone in the workspace, `inherited` is their role there. It is offered first, with the value ''. */
+export function RoleSelect({ value, onChange, roles = ROLES, inherited, ...rest }) {
   return (
     <select value={value} onChange={(e) => onChange(e.target.value)} aria-label="Role" {...rest}>
+      {inherited && <option value="">{roleLabel(inherited)} (workspace)</option>}
       {roles.map((r) => <option key={r} value={r}>{roleLabel(r)}</option>)}
     </select>
   );

@@ -14,23 +14,29 @@ export class Persistence {
     this.flushing = null;
   }
 
-  /** Returns the merged state (snapshot + all log rows) and how many rows are in the log. */
+  /**
+   * Returns the merged state (snapshot + all log rows) and how many rows are in the log.
+   * Both are read in one statement: with two, a compaction that commits in between would
+   * give the old snapshot and an empty log, and the board would open without its latest edits.
+   */
   async load(boardId) {
-    const [snap, ups] = await Promise.all([
-      this.pool.query('SELECT data FROM board_snapshots WHERE board_id = $1', [boardId]),
-      this.pool.query('SELECT data FROM board_updates WHERE board_id = $1 ORDER BY id', [boardId]),
-    ]);
-    const parts = [];
-    if (snap.rows[0]) parts.push(new Uint8Array(snap.rows[0].data));
-    for (const r of ups.rows) parts.push(new Uint8Array(r.data));
-    return { update: parts.length ? Y.mergeUpdates(parts) : null, logRows: ups.rows.length };
+    const { rows } = await this.pool.query(
+      `SELECT 0 AS id, data FROM board_snapshots WHERE board_id = $1
+       UNION ALL SELECT id, data FROM board_updates WHERE board_id = $1 ORDER BY id`, [boardId]);
+    const parts = rows.map((r) => new Uint8Array(r.data));
+    return { update: parts.length ? Y.mergeUpdates(parts) : null, logRows: rows.filter((r) => Number(r.id) > 0).length };
   }
 
-  /** Queue an update; writes are batched every 40ms (one multi-row INSERT per board). */
+  /**
+   * Queue an update; writes are batched every 40ms, and a batch becomes one log row per
+   * board. Returns whether this update starts a new row.
+   */
   append(boardId, update) {
-    if (!this.pending.has(boardId)) this.pending.set(boardId, []);
+    const newRow = !this.pending.has(boardId);
+    if (newRow) this.pending.set(boardId, []);
     this.pending.get(boardId).push(update);
     if (!this.timer) this.timer = setTimeout(() => this.flush(), 40);
+    return newRow;
   }
 
   async flush() {
@@ -65,8 +71,9 @@ export class Persistence {
    */
   async compact(boardId) {
     await this.flush();
-    const client = await this.pool.connect();
+    let client;
     try {
+      client = await this.pool.connect();
       await client.query('BEGIN');
       const lock = await client.query('SELECT pg_try_advisory_xact_lock(hashtext($1)) AS ok', [boardId]);
       if (!lock.rows[0].ok) { await client.query('ROLLBACK'); return null; }
@@ -101,11 +108,11 @@ export class Persistence {
       doc.destroy();
       return { rows: ups.rows.length, bytes: state.length };
     } catch (e) {
-      await client.query('ROLLBACK').catch(() => {});
+      await client?.query('ROLLBACK').catch(() => {});
       this.log.error('[compact] failed', boardId, e.message);
       return null;
     } finally {
-      client.release();
+      client?.release();
     }
   }
 }
