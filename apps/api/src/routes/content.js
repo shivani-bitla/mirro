@@ -39,7 +39,7 @@ export default function contentRoutes(pool) {
   // ---- comments + mentions + notifications ----
   r.get(`${B}/comments`, requireBoardRole(pool, 'viewer'), wrap(async (req, res) => {
     const { rows } = await pool.query(
-      `SELECT c.id, c.object_id, c.parent_id, c.body, c.resolved, c.created_at, c.author_id, u.name AS author_name, u.handle AS author_handle, u.is_bot AS author_is_bot
+      `SELECT c.id, c.object_id, c.x, c.y, c.parent_id, c.body, c.resolved, c.created_at, c.author_id, u.name AS author_name, u.handle AS author_handle, u.is_bot AS author_is_bot
        FROM comments c LEFT JOIN users u ON u.id = c.author_id WHERE c.board_id = $1 ORDER BY c.created_at`, [req.params.boardId]);
     res.json({ comments: rows });
   }));
@@ -48,7 +48,9 @@ export default function contentRoutes(pool) {
     const { object_id: objectId = null, parent_id: parentId = null } = req.body || {};
     const body = String(req.body?.body || '').trim().slice(0, 5000);
     if (!body) throw new HttpError(400, 'empty_comment');
-    const comment = await addComment(pool, { boardId: req.params.boardId, objectId, parentId, author: req.user, body });
+    const { x, y } = req.body;
+    const spot = Number.isFinite(x) && Number.isFinite(y) ? { x, y } : {};
+    const comment = await addComment(pool, { boardId: req.params.boardId, objectId, ...spot, parentId, author: req.user, body });
     res.status(201).json({ comment });
   }));
 
@@ -178,15 +180,16 @@ export async function saveVersion(pool, boardId, { label, kind, userId }) {
 }
 
 /** Insert a comment, then notify @mentioned members and earlier participants of the thread. */
-export async function addComment(pool, { boardId, objectId, parentId, author, body }) {
+export async function addComment(pool, { boardId, objectId, x = null, y = null, parentId, author, body }) {
   const cid = id('c');
   if (parentId) {
     const p = await pool.query('SELECT object_id FROM comments WHERE id = $1 AND board_id = $2', [parentId, boardId]);
     if (!p.rows[0]) throw new HttpError(404, 'parent_not_found');
     objectId = p.rows[0].object_id;
+    x = y = null; // a reply sits where its thread does
   }
-  await pool.query('INSERT INTO comments (id, board_id, object_id, parent_id, author_id, body) VALUES ($1,$2,$3,$4,$5,$6)',
-    [cid, boardId, objectId, parentId, author.id, body]);
+  await pool.query('INSERT INTO comments (id, board_id, object_id, x, y, parent_id, author_id, body) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
+    [cid, boardId, objectId, x, y, parentId, author.id, body]);
 
   const handles = [...new Set([...body.matchAll(/@([a-z0-9_]{1,30})/gi)].map((m) => m[1].toLowerCase()))];
   const notified = new Set([author.id]);
