@@ -88,6 +88,8 @@ node tests/load/eval-load.js 1000 50   # 1,000 concurrent REST writes from sever
 | `tests/unit/devices.test.js` | What a device is missing: nothing, only the latest changes, or a deletion. |
 | `tests/integration/stack.test.js` | Real Postgres and Redis with **two sync instances**: role matrix, 120 concurrent REST writes visible on both instances, read-only sockets can't write, snapshot compaction and reload, version restore and undo, mentions and reply notifications, async AI jobs, share links and their expiry, ownership handover, removing someone from a workspace, device tracking (offline, stalled, returning and removed devices). |
 | `tests/integration/outage.test.js` | Postgres going away: services wait for it at start, stay up when it drops, and save the edits made meanwhile. |
+| `tests/e2e/open-board.spec.mjs` | A board link connects while the sign-in is still being checked, uses that one connection, stops trying when the board can't be opened, and recovers when the server comes back. |
+| `tests/e2e/editing.spec.mjs` | A drag that pauses halfway is still one undo, and a PDF of a whole board stays small. |
 | `tests/e2e/loops.spec.mjs` | An open tab stays quiet: the AI panel asks for its jobs every few seconds, and a tab whose access ended stops trying to connect. |
 | `tests/e2e/workspace-settings.spec.mjs` | An owner stopping editors from creating boards, then deleting the workspace after typing its name. |
 | `tests/e2e/board-role.spec.mjs` | An owner making a workspace editor a viewer on one board in the Share dialog, and back, with that person's open board following. |

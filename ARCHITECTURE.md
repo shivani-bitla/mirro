@@ -146,9 +146,10 @@ The web client can also be hosted apart from the api, on Vercel (`vercel.mjs`). 
 ## Performance at 2,000 objects
 
 - One snapshot read per load; the client also opens from IndexedDB instantly on repeat visits.
+- A board link asks for everything at once. The sign-in check, the board's name and role, and the live connection used to wait for one another, a full round trip each. Now `apps/web/src/board/open.js` starts the last two as soon as the address names a board, and the page picks them up when it is ready. The connection is checked by the sync server like any other, and dropped if the board can't be opened. Measured with 2,000 objects and an added 250 ms round trip: 1.7 s before, 0.9 s now.
 - The client keeps a plain-object cache updated only for the object ids touched by each Yjs event (`observeDeep`), not by re-reading the whole doc.
 - The renderer culls to the viewport, caches wrapped text per object, and below 22 % zoom draws text as grey bars. Measured: about 5 to 9 ms per frame with all 2,000 objects on screen in headless Chrome.
-- Drags write at most once per animation frame, and `UndoManager.captureTimeout` merges a drag into one undo step.
+- Drags write at most once per animation frame. A drag is one undo step from pointer down to pointer up, however long it takes (`beginStep` and `endStep` in `store.js`); other edits merge into one step when they are less than 0.4 s apart.
 
 ## Security notes
 
