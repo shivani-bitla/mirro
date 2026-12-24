@@ -28,6 +28,19 @@ export const ZONE = {
 };
 
 export const INK = '#15171c'; // text on the canvas
+
+/** Colours for text: all but white are dark enough to read (at least 4.7:1) on every note, a white shape and the canvas. */
+export const TEXT = {
+  black: INK,
+  grey: '#4a4f5a',
+  red: '#a01c1c',
+  brown: '#8a3d00',
+  green: '#14602c',
+  blue: '#1a35bd',
+  purple: '#6a1f8a',
+  white: '#ffffff', // for shapes with a dark fill
+};
+
 export const SHAPE_STROKE = '#363b47';
 export const LINE_STROKE = '#5b616e';
 export const ACCENT = '#2447f0'; // selection, focus and the one main action on a screen

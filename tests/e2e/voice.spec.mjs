@@ -91,14 +91,15 @@ test('voice types into shapes, text and frames on the board, live for other peop
   // selected: the toolbar's microphone speaks after the text that is there
   const rect = await place(page, { type: 'rect', x: 500, y: 200, w: 240, h: 140, text: 'Payment service' });
   await page.getByRole('button', { name: 'Speak into this rectangle' }).click();
-  await expect(page.locator('.editor-mic')).toContainText('Stop');
+  const mic = page.getByRole('toolbar', { name: 'Text styles' }).getByRole('button', { name: 'Voice typing' });
+  await expect(mic).toHaveAttribute('aria-pressed', 'true');
   await hear(page, 'handles ref', false);
   await expect.poll(() => textOf(other, rect)).toBe('Payment service handles ref');
   await page.waitForTimeout(700); // slower than the pause that normally splits undo steps
   await hear(page, 'handles refunds');
   await hear(page, 'and invoices');
-  await page.locator('.editor-mic button').click();
-  await expect(page.locator('.editor-mic')).toContainText('Speak');
+  await mic.click();
+  await expect(mic).toHaveAttribute('aria-pressed', 'false');
   await page.keyboard.type(' too');
   await page.keyboard.press('Escape');
   expect(await textOf(page, rect)).toBe('Payment service handles refunds and invoices too');
@@ -110,7 +111,7 @@ test('voice types into shapes, text and frames on the board, live for other peop
   // a new text object grows with what is said; clicking away keeps words that had not settled
   await page.evaluate(() => window.mirro.ctl.setTool('text'));
   await page.mouse.click(700, 560);
-  await page.locator('.editor-mic button').click();
+  await mic.click();
   await hear(page, 'these words need rather more room than an empty text box has to give them so it has to grow');
   await hear(page, 'last words', false);
   await page.mouse.click(300, 700);
@@ -230,4 +231,23 @@ test('voice says why it stopped, carries on through long talks, and stays out of
   await expect(plain.getByLabel('Comment', { exact: true })).toBeVisible();
   await expect(plain.locator('.mic')).toHaveCount(0);
   await plain.context().close();
+});
+
+test('text can be styled while someone is speaking into it, and Ctrl+Z goes back through both', async () => {
+  const id = await place(page, { type: 'sticky', x: 500, y: 200, w: 200, h: 200, text: 'Plan' });
+  const bar = page.getByRole('toolbar', { name: 'Text styles' });
+  await bar.getByRole('button', { name: 'Voice typing' }).click();
+  await hear(page, 'ship it', false);
+  await bar.getByRole('button', { name: 'Bold' }).click();
+  await hear(page, 'ship it today');
+  await page.waitForTimeout(150);
+  expect(await page.evaluate((i) => window.mirro.store.get(i), id)).toMatchObject({ text: 'Plan ship it today', bold: true });
+  await page.keyboard.press('Alt+m');
+  await expect.poll(() => listening(page)).toBe(false);
+  await page.keyboard.press('Alt+m');
+  await expect.poll(() => listening(page)).toBe(true);
+  await page.keyboard.press('Alt+m');
+  for (let i = 0; i < 5; i++) await page.keyboard.press('Control+z');
+  expect(await page.evaluate((i) => window.mirro.store.get(i), id)).toMatchObject({ text: 'Plan' });
+  await expect(page.locator('.mirro-editor')).toHaveValue('Plan');
 });

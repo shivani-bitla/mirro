@@ -3,15 +3,18 @@
 // smooth on 2,000+ object boards.
 import { ACCENT, INK, LINE_STROKE, NOTE, SHAPE_STROKE, ZONE } from '@mirro/shared';
 import { connectorPoints, intersects, rectOf } from './geometry.js';
+import { TEXT_PAD, textStyle } from './textStyle.js';
 
 // The font ships with the app, so text wraps at the same words on every computer.
 const FONT_NAME = '"Geist Variable"';
 const FONT = `${FONT_NAME}, system-ui, "Segoe UI", Roboto, sans-serif`;
 const textCache = new Map(); // key -> { lines, size }
 const measureCtx = document.createElement('canvas').getContext('2d');
+const LINE = 1.25; // line height, as a share of the font size
 
-/** Resolves once the basic Latin font file is ready to draw with (or has failed to load). */
-export const fontReady = () => document.fonts.load(`16px ${FONT_NAME}`).catch(() => {});
+/** Resolves once the basic Latin font files these objects need are ready to draw with (or have failed to load). */
+export const fontReady = (objects) => Promise.all([`16px ${FONT_NAME}`, objects.some((o) => o.italic) && `italic 16px ${FONT_NAME}`]
+  .filter(Boolean).map((f) => document.fonts.load(f))).catch(() => {});
 
 /** Calls back whenever a font file finishes loading, after dropping text measured without it. */
 export function onFontsLoaded(cb) {
@@ -20,8 +23,10 @@ export function onFontsLoaded(cb) {
   return () => document.fonts.removeEventListener('loadingdone', h);
 }
 
-function wrap(text, maxW, size) {
-  measureCtx.font = `${size}px ${FONT}`;
+const fontOf = ({ bold, italic }, size) => `${italic ? 'italic ' : ''}${bold ? 700 : 400} ${size}px ${FONT}`;
+
+function wrap(text, maxW, font) {
+  measureCtx.font = font;
   const lines = [];
   for (const para of String(text).split('\n')) {
     const words = para.split(/(\s+)/);
@@ -45,20 +50,21 @@ function wrap(text, maxW, size) {
   return lines;
 }
 
-/** Wrap text into the box, shrinking the font for sticky notes until it fits. */
-export function layoutText(o, pad) {
+/** Wrap text into the box, shrinking the font for notes and shapes until it fits. */
+export function layoutText(o) {
   const text = o.text || '';
-  const base = o.fontSize || (o.type === 'sticky' ? 22 : o.type === 'frame' ? 20 : o.type === 'text' ? 20 : 16);
-  const key = `${o.type}|${o.w}|${o.h}|${base}|${text}`;
+  const style = textStyle(o);
+  const key = `${o.type}|${o.w}|${o.h}|${fontOf(style, style.size)}|${text}`;
   let hit = textCache.get(o.id);
   if (hit && hit.key === key) return hit;
+  const pad = TEXT_PAD[o.type];
   const maxW = Math.max(10, o.w - pad * 2);
-  let size = base;
-  let lines = wrap(text, maxW, size);
-  if (o.type === 'sticky' || o.type === 'rect' || o.type === 'ellipse') {
-    while (size > 9 && lines.length * size * 1.25 > o.h - pad * 2) {
+  let { size } = style;
+  let lines = wrap(text, maxW, fontOf(style, size));
+  if (o.type !== 'text') {
+    while (size > 9 && lines.length * size * LINE > o.h - pad * 2) {
       size -= 1;
-      lines = wrap(text, maxW, size);
+      lines = wrap(text, maxW, fontOf(style, size));
     }
   }
   hit = { key, lines, size };
@@ -66,11 +72,22 @@ export function layoutText(o, pad) {
   return hit;
 }
 
-/** How tall a text object has to be to show all of its text. */
-export function textHeight(o) {
-  const { lines, size } = layoutText(o, 4);
-  return Math.ceil(lines.length * size * 1.25 + 8);
+/** The box a text object needs at its current style: every line inside it, and no word cut in two unless it is very long. */
+export function textBox(o) {
+  const style = textStyle(o);
+  const font = fontOf(style, style.size);
+  const pad = TEXT_PAD.text * 2;
+  measureCtx.font = font;
+  const longest = Math.max(...(o.text || '').split(/\s+/).map((word) => measureCtx.measureText(word).width));
+  const w = Math.max(o.w, Math.min(1200, Math.ceil(longest) + pad));
+  return { w, h: Math.ceil(wrap(o.text || '', w - pad, font).length * style.size * LINE + pad) };
 }
+
+/** How tall a text object has to be to show all of its text. */
+export const textHeight = (o) => {
+  const { lines, size } = layoutText(o);
+  return Math.ceil(lines.length * size * LINE + TEXT_PAD.text * 2);
+};
 
 export const frameTitle = (o) => Math.max(16, Math.min(28, o.w / 20)); // px
 
@@ -79,23 +96,34 @@ function roundRect(ctx, x, y, w, h, r) {
   ctx.roundRect ? ctx.roundRect(x, y, w, h, r) : ctx.rect(x, y, w, h);
 }
 
-function drawText(ctx, o, { align = 'center', valign = 'middle', pad = 12, color = INK } = {}) {
+/** Where a line of text starts, ends or is centred, depending on its alignment. */
+export function textX(o, align) {
+  const pad = TEXT_PAD[o.type];
+  return align === 'left' ? o.x + pad : align === 'right' ? o.x + o.w - pad : o.x + o.w / 2;
+}
+
+function drawText(ctx, o) {
   if (!o.text) return;
-  const { lines, size } = layoutText(o, pad);
-  ctx.fillStyle = o.color || color;
-  ctx.font = `${size}px ${FONT}`;
+  const { lines, size } = layoutText(o);
+  const style = textStyle(o);
+  ctx.fillStyle = style.color;
+  ctx.font = fontOf(style, size);
   ctx.textBaseline = 'top';
-  ctx.textAlign = align;
-  const lh = size * 1.25;
-  const total = lines.length * lh;
-  let y = valign === 'middle' ? o.y + (o.h - total) / 2 : o.y + pad;
-  const x = align === 'center' ? o.x + o.w / 2 : o.x + pad;
+  ctx.textAlign = style.align;
+  const lh = size * LINE;
+  // half of the spare line height goes above the letters, as in the editor, so big text doesn't jump when you stop typing
+  let y = (o.type === 'text' ? o.y + TEXT_PAD.text : o.y + (o.h - lines.length * lh) / 2) + (lh - size) / 2;
+  const x = textX(o, style.align);
   ctx.save();
   ctx.beginPath();
   ctx.rect(o.x, o.y, o.w, o.h);
   if (o.type !== 'text') ctx.clip();
   for (const l of lines) {
     ctx.fillText(l, x, y);
+    if (style.underline) {
+      const w = ctx.measureText(l).width;
+      ctx.fillRect(style.align === 'left' ? x : style.align === 'right' ? x - w : x - w / 2, y + size * 0.9, w, Math.max(1, size / 16));
+    }
     y += lh;
   }
   ctx.restore();
@@ -144,7 +172,7 @@ export function drawObject(ctx, o, { zoom, get, editingId }) {
         ctx.fillStyle = o.fill || NOTE.yellow;
         ctx.fillRect(o.x, o.y, o.w, o.h);
       }
-      if (editingId !== o.id) detail ? drawText(ctx, o, { pad: 14 }) : greek(ctx, o);
+      if (editingId !== o.id) detail ? drawText(ctx, o) : greek(ctx, o);
       break;
     }
     case 'rect':
@@ -159,11 +187,11 @@ export function drawObject(ctx, o, { zoom, get, editingId }) {
       }
       if (o.fill !== 'transparent') ctx.fill();
       ctx.stroke();
-      if (editingId !== o.id) detail ? drawText(ctx, o, { pad: o.type === 'ellipse' ? 18 : 10 }) : greek(ctx, o);
+      if (editingId !== o.id) detail ? drawText(ctx, o) : greek(ctx, o);
       break;
     }
     case 'text': {
-      if (editingId !== o.id) detail ? drawText(ctx, o, { align: 'left', valign: 'top', pad: 4 }) : greek(ctx, o);
+      if (editingId !== o.id) detail ? drawText(ctx, o) : greek(ctx, o);
       break;
     }
     case 'connector': {

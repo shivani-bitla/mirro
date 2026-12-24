@@ -1,7 +1,8 @@
 // Imperative canvas controller: camera, tools, pointer/keyboard interaction,
 // text editing overlay, and the render loop. React only renders chrome around it.
-import { drawCommentCounts, drawScene, drawGrid, drawObject, FONT, layoutText, onFontsLoaded, textHeight } from './render.js';
+import { drawCommentCounts, drawScene, drawGrid, drawObject, FONT, layoutText, onFontsLoaded, textBox, textHeight } from './render.js';
 import { connectorPoints, distToSegment, intersects, contains, boundsOf, rectOf } from './geometry.js';
+import { hasTextStyle, TEXT_PAD, textStyle } from './textStyle.js';
 import { ACCENT, DEFAULTS, NOTE } from '@mirro/shared';
 import { askText } from '../ui/overlays.jsx';
 import { endVoice, speakInto } from '../ui/voice.js';
@@ -9,6 +10,7 @@ import { endVoice, speakInto } from '../ui/voice.js';
 const HANDLE = 9; // px
 const MIN_ZOOM = 0.03, MAX_ZOOM = 6;
 const CANVAS_BG = '#f4f4f1';
+const STYLE_KEYS = { b: 'bold', i: 'italic', u: 'underline' };
 export const STICKY_COLORS = Object.values(NOTE);
 
 export class CanvasController {
@@ -57,7 +59,10 @@ export class CanvasController {
         // drop selection of objects someone else deleted
         for (const id of [...this.selection]) if (!store.get(id)) this.selection.delete(id);
         if (this.editing && !store.get(this.editing.id)) this.finishEditing();
-        else if (this.editing && data?.has(this.editing.id)) this.syncEditorFromDoc();
+        else if (this.editing && data?.has(this.editing.id)) {
+          this.syncEditorFromDoc();
+          this.positionEditor(); // its size, colour or text styles may have changed too
+        }
         this.emitChange();
       }
       if (type === 'load' || (type === 'status' && store.synced)) this.fitOnOpen();
@@ -277,6 +282,7 @@ export class CanvasController {
     }
     const hit = this.hitTest(wp.x, wp.y);
     if (hit) {
+      const fresh = !this.selection.has(hit.id);
       if (e.shiftKey) {
         const s = new Set(this.selection);
         s.has(hit.id) ? s.delete(hit.id) : s.add(hit.id);
@@ -300,7 +306,7 @@ export class CanvasController {
         const o = this.store.get(id);
         if (o && (o.type !== 'connector' || (!o.from && !o.to))) orig.set(id, { x: o.x || 0, y: o.y || 0 });
       }
-      this.drag = { kind: 'move', start: wp, orig, moved: false };
+      this.drag = { kind: 'move', start: wp, orig, moved: false, fresh };
     } else {
       if (!e.shiftKey) this.select([]);
       this.drag = { kind: 'marquee', start: wp, cur: wp, base: new Set(this.selection) };
@@ -473,6 +479,7 @@ export class CanvasController {
     if ((e.code === 'Space' || e.key === 'Enter') && t?.closest?.('button, a, select, summary')) return;
     const mod = e.ctrlKey || e.metaKey;
     const ro = this.store.readOnly;
+    if (this.styleShortcut(e)) return;
     if (e.code === 'Space') { this.spaceDown = true; this.updateCursor(); e.preventDefault(); return; }
     if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? this.store.redo() : this.store.undo(); return; }
     if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); this.store.redo(); return; }
@@ -534,18 +541,19 @@ export class CanvasController {
       return;
     }
     this.finishEditing();
+    this.select([id]); // the text styles bar works on the selection
+    this.store.stopCapturing();
     const ta = document.createElement('textarea');
     ta.className = 'mirro-editor';
     ta.value = o.text || '';
     ta.spellcheck = true;
     this.host.appendChild(ta);
     this.editor = ta;
-    this.editing = { id, type: o.type };
+    this.editing = { id, type: o.type, undoDepth: this.store.undoManager.undoStack.length, undone: 0 };
     ta.addEventListener('input', () => {
       const cur = this.store.get(id);
       const h = cur?.type === 'text' ? Math.max(cur.h, textHeight({ ...cur, text: ta.value })) : cur?.h;
       this.store.update(id, h === cur?.h ? { text: ta.value } : { text: ta.value, h });
-      this.positionEditor(); // the font shrinks as a note fills up
     });
     // words that are still being worked out, from voice typing or an input method, are one undo step
     ta.addEventListener('compositionstart', () => this.store.beginStep());
@@ -555,6 +563,12 @@ export class CanvasController {
         e.preventDefault();
         this.finishEditing();
       }
+      const key = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && (key === 'z' || key === 'y')) {
+        e.preventDefault();
+        this.undoEditing(key === 'y' || e.shiftKey);
+      }
+      this.styleShortcut(e);
       e.stopPropagation();
     });
     // the box keeps the focus when the whole window loses it, such as to the browser's microphone question
@@ -566,6 +580,19 @@ export class CanvasController {
     this.emitChange();
     if (speak) speakInto(ta);
     this.dirty = true;
+  }
+
+  /** Ctrl+Z while typing. The browser's own undo doesn't know about text styles, so this uses
+   *  the board's, but never goes back further than the moment the text was opened. */
+  undoEditing(redo) {
+    const { undoManager } = this.store;
+    if (redo && this.editing.undone) {
+      this.editing.undone--;
+      undoManager.redo();
+    } else if (!redo && undoManager.undoStack.length > this.editing.undoDepth) {
+      this.editing.undone++;
+      undoManager.undo();
+    }
   }
 
   syncEditorFromDoc() {
@@ -589,15 +616,20 @@ export class CanvasController {
     const p = this.toScreen(o.x, o.y);
     const ta = this.editor;
     const isFrame = o.type === 'frame';
-    const size = isFrame ? 20 : layoutText(o, o.type === 'sticky' ? 14 : 10).size;
+    const style = isFrame ? { bold: true, align: 'left' } : textStyle(o);
+    const size = isFrame ? 20 : layoutText(o).size;
+    const filled = o.type !== 'text' && !isFrame && o.fill !== 'transparent';
     Object.assign(ta.style, {
       left: `${p.x}px`, top: `${p.y}px`,
       width: `${o.w * z}px`, height: `${(isFrame ? 50 : o.h) * z}px`,
       fontSize: `${size * z}px`, fontFamily: FONT,
-      padding: `${(o.type === 'sticky' ? 14 : o.type === 'text' ? 4 : 10) * z}px`,
-      textAlign: o.type === 'text' || isFrame ? 'left' : 'center',
-      background: o.type === 'sticky' ? o.fill || NOTE.yellow : 'rgba(255,255,255,0.95)',
-      fontWeight: isFrame ? 600 : 400,
+      padding: `${(isFrame ? 10 : TEXT_PAD[o.type]) * z}px`,
+      textAlign: style.align,
+      background: (filled && (o.fill || DEFAULTS[o.type].fill)) || 'rgba(255,255,255,0.95)',
+      color: style.color || '',
+      fontWeight: isFrame ? 600 : style.bold ? 700 : 400,
+      fontStyle: style.italic ? 'italic' : 'normal',
+      textDecoration: style.underline ? 'underline' : 'none',
     });
   }
 
@@ -622,6 +654,68 @@ export class CanvasController {
     this.store.endStep();
     this.emitChange();
     this.dirty = true;
+  }
+
+  // ---------- text styles ----------
+  /** The selected objects whose text this person can style. */
+  textSelection() {
+    if (this.store.readOnly) return [];
+    return [...this.selection].map((id) => this.store.get(id)).filter((o) => o && hasTextStyle(o));
+  }
+
+  /** Give the selected text these styles, as one undo step. */
+  styleText(patch) {
+    const resizes = ['fontSize', 'bold', 'italic'].some((k) => k in patch);
+    this.store.stopCapturing();
+    this.store.updateMany(this.textSelection().map((o) => [
+      o.id, { ...patch, ...(resizes && o.type === 'text' && textBox({ ...o, ...patch })) },
+    ]));
+    this.store.stopCapturing();
+  }
+
+  /** Turn bold, italic or underline on for all of the selection, or off if all of it has it. */
+  toggleTextStyle(key) {
+    this.styleText({ [key]: !this.textSelection().every((o) => textStyle(o)[key]) });
+  }
+
+  styleShortcut(e) {
+    const key = STYLE_KEYS[e.key.toLowerCase()];
+    if (!key || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || !this.textSelection().length) return false;
+    e.preventDefault();
+    this.toggleTextStyle(key);
+    return true;
+  }
+
+  /** The bar is a React element, but it is moved here so that it never lags behind the canvas. */
+  setTextBar(el) {
+    this.textBar = el;
+    this.dirty = true;
+  }
+
+  /** Put the text styles bar above the selected text, or below it when there is no room. */
+  placeTextBar() {
+    const bar = this.textBar;
+    if (!bar) return;
+    const d = this.drag;
+    const dragging = d && d.kind !== 'pan' && (d.kind !== 'move' || d.moved || d.fresh);
+    const b = boundsOf(this.textSelection());
+    const show = b && !dragging && intersects(b, this.viewRect());
+    bar.style.visibility = show ? 'visible' : 'hidden';
+    if (!show) return;
+    const GAP = 12, POPOVER = 176; // px; the tallest menu that opens from the bar, with its gap
+    const w = bar.offsetWidth, h = bar.offsetHeight;
+    // keep clear of the selection bar at the top, the tools on the left and the panel buttons on the right
+    const under = (selector) => { const el = this.host.querySelector(selector); return el ? el.offsetTop + el.offsetHeight : 0; };
+    const top = Math.max(under('.selbar') + 8, 14);
+    const p = this.toScreen(b.x, b.y), q = this.toScreen(b.x + b.w, b.y + b.h);
+    let y = p.y - GAP - h;
+    const above = y >= top;
+    if (!above) y = q.y + GAP + h <= this.h - 14 ? Math.max(top, q.y + GAP) : top;
+    const right = y < under('.panel-rail') && this.w > 720 ? 74 : 8;
+    const x = Math.min(Math.max((p.x + q.x - w) / 2, 74), this.w - right - w);
+    bar.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+    // menus open away from the text if they fit there
+    bar.classList.toggle('menus-up', above ? y > POPOVER : y + h + POPOVER > this.h);
   }
 
   // ---------- render loop ----------
@@ -696,6 +790,7 @@ export class CanvasController {
     }
 
     drawCommentCounts(ctx, this.commentCounts, { view, zoom: cam.zoom, get });
+    this.placeTextBar();
 
     // screen-space overlays
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
