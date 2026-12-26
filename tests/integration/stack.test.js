@@ -593,6 +593,17 @@ d('Mirro stack', () => {
     expect(after.filter((o) => o.type === 'connector').every((c) => after.some((o) => o.id === c.from))).toBe(true);
     await http('POST', `${B}/actions/${job.result.actionId}/revert`, s.owner_token);
     expect((await http('GET', `${B}/objects`, s.owner_token)).body.objects.length).toBe(before);
+    // grouping moves the notes without covering what stands beside them
+    const make = async (o) => (await http('POST', `${B}/objects`, s.editor_token, o)).body.id;
+    const notes = await Promise.all(['CI is slow', 'CI is flaky', 'Deploys fail', 'Deploys are slow'].map((text, i) => make({ type: 'sticky', x: 9000 + i * 220, y: 9000, w: 200, h: 200, text })));
+    const beside = await make({ type: 'text', x: 9900, y: 9040, w: 200, h: 60, text: 'Keep me visible' });
+    const g = await http('POST', `${B}/ai/cluster`, s.editor_token, { object_ids: notes });
+    await until(async () => (job = (await http('GET', `/api/ai/jobs/${g.body.job_id}`, s.editor_token)).body).status === 'done', 15000);
+    const grouped = (await http('GET', `${B}/objects`, s.owner_token)).body.objects;
+    const text = grouped.find((o) => o.id === beside);
+    const frames = grouped.filter((o) => o.type === 'frame' && job.result.themes.some((t) => t.label === o.text));
+    expect(frames.map((f) => f.id)).toContain(job.result.frameId);
+    expect(frames.filter((f) => f.x < text.x + text.w && f.x + f.w > text.x && f.y < text.y + text.h && f.y + f.h > text.y)).toEqual([]);
     // viewers may not run edit-producing AI jobs
     expect((await http('POST', `${B}/ai/summary`, s.viewer_token, {})).status).toBe(403);
   });
