@@ -158,3 +158,17 @@ The web client can also be hosted apart from the api, on Vercel (`vercel.mjs`). 
 - The sync internal API requires `x-internal-token` and should only be reachable on the private network.
 - Object fields are whitelisted and type-checked (`sanitizeFields`). Board text sent to the model is wrapped as data, and structured outputs constrain the response shape.
 - Eval hooks are off unless `EVAL_HOOKS=1`.
+
+## Trade-offs
+
+| Choice | Instead of | What it gives | What it costs |
+|---|---|---|---|
+| Yjs CRDT | Locks, or a server that orders every edit | No waiting; edits work offline and merge later | Each open board lives in the sync server's memory; when two people set the same field at once, one value wins |
+| One `Y.Map` per object | One JSON value per object | Two people changing different fields both keep their edits | A nested structure to read and write |
+| Snapshot plus update log, compacted every 300 updates | Saving the whole board on every edit | Each edit is a small insert | Loading reads two tables, and compaction needs a lock so only one server does it |
+| Postgres for data, board state, AI jobs and secrets | A separate queue service | One database to run and back up | A slower queue than a dedicated one, which is fine at this size |
+| Redis pub/sub between sync servers | Sending every board to one fixed server | Any server can hold any board | Redis keeps no messages, so Postgres stays the source of truth |
+| Canvas 2D drawing | One DOM or SVG element per object | About 1 ms a frame with 2,000 objects | Hit-testing and the text editor are written by hand |
+| Restore as a forward edit | Rewinding the CRDT | Open browsers just see a normal edit, and it can be undone | History grows with each restore |
+| AI result as one tracked edit | Saving the AI result as many separate edits | One undo removes it, and later human edits are kept | A field-by-field comparison when undoing |
+| Built-in rules when the AI call fails | Failing the job | The facilitator always answers | Lower quality, labelled `engine: heuristic` |

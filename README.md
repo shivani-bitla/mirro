@@ -117,6 +117,74 @@ db/schema.sql  database schema
 tests/         unit, integration, e2e, load
 ```
 
+## Feature status
+
+Checked on the live site on 24 December 2026 unless noted.
+
+| Area | Status |
+|---|---|
+| Sign-up, sign-in, workspaces, boards | Works. Email and password on the live site; Google, GitHub, Facebook and Microsoft are built but not switched on there. |
+| Roles and share links | Works. Viewers and commenters can't edit, a lowered role applies to open boards at once, and share links expire or can be revoked. |
+| Canvas | Works: infinite pan and zoom, shapes, sticky notes, text, connectors, frames, select, move, resize, and undo and redo per person. |
+| Realtime sync and cursors | Works. 11 people and 40 API writers added 150 notes with none lost. |
+| Offline and reconnect | Works. Offline edits merge on reconnect, and the connection comes back by itself. |
+| Snapshots and version history | Works. Restore is an undoable edit. |
+| Performance at 2,000 objects | Loads in 0.5 to 1.2 s, and panning takes about 1 ms per frame. A first visit on slow Wi-Fi takes about 6 s. |
+| Comments, mentions, notifications | Works, and they arrive in about a second. |
+| AI: group, diagram, summary, review | Works, synced to everyone and undoable by any editor. Groups no longer cover shapes beside the notes (fixed 26 December). |
+| AI when the model can't be reached | Falls back to built-in rules. Covered by tests, not tried live. |
+| Two sync servers (bonus) | Works across two sync servers in the integration tests. |
+| Voice to sticky notes (bonus) | Works in Chrome and Safari, in notes, shapes, comments and AI prompts. |
+| Export and templates | PNG, SVG and PDF export; retro, user journey and system design templates. |
+
+## Test logins
+
+There is no shared test password. Either sign up at https://mirro-beta.vercel.app with any email, or make a test board with one user per role:
+
+```sh
+curl -X POST https://mirro-beta.vercel.app/api/eval/session
+```
+
+It returns `board_id` and `owner_token`, `editor_token`, `commenter_token` and `viewer_token`. Open the board as any of them at `https://mirro-beta.vercel.app/#/b/<board_id>?token=<token>`. Each token counts only in its own tab, so all four roles can be open side by side.
+
+## AI usage log
+
+I built Mirro with Claude as my coding partner. Claude wrote most of the code: 47 of the 48 commits up to 24 December were made with it.
+
+**How I used it**
+
+- **Planning:** talking through the brief and settling the stack (Yjs, Postgres, Redis, Better Auth).
+- **Building:** writing the first version of each requirement, then the fixes and features on top.
+- **Understanding:** walking through the code's logic until I could explain each part.
+
+**What I decided**
+
+- Better Auth for sign-in, and leaving social sign-in off on the live site.
+- A waiting line for sign-ups when a crowd joins at once, instead of refusing them.
+- That a role set on one board counts over the workspace role.
+
+**How I checked it**
+
+- Used every feature on the live site, including signing up and voice notes with a real microphone.
+- Found that AI summaries didn't load in one case.
+- Every push runs unit, integration and real-browser tests on GitHub.
+
+**Log**
+
+| Day | Work |
+|---|---|
+| 21 Dec | First full build: board, CRDT sync, AI facilitator, Better Auth sign-in |
+| 22 Dec | Redesign, Vercel hosting, AI fallback to built-in rules, sign-in limits, device tracking |
+| 23 Dec | Share links that expire, ownership handover, instant notifications, sign-up queue, voice typing everywhere, one-query board load |
+| 24 Dec | Board role over workspace role, workspace settings, owner limit, faster board opening, smaller PDFs |
+| 26 Dec | AI groups kept off nearby shapes |
+
+**Where I didn't use AI**
+
+Deciding what belongs in the product and what doesn't.
+
+Inside the product, the AI facilitator calls Claude, and falls back to built-in rules if the call fails.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).
