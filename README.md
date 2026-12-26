@@ -42,7 +42,7 @@ Or the whole stack, including two sync instances behind Redis:
 docker compose up --build       # http://localhost:4000
 ```
 
-The facilitator runs on Kimi or Claude. Set `KIMI_API_KEY` for the worker to use Kimi (`kimi-k3.1-pro`), with a key from platform.kimi.ai or OpenRouter, or `ANTHROPIC_API_KEY` to use Claude (`claude-opus-5-5`). `AI_MODEL` changes the model, and picks the provider when both keys are set. Without a key, or if a model call fails, the facilitator still works using built-in heuristics, and job results say `engine: heuristic`.
+The facilitator runs on Claude (`claude-haiku-5-5`). Set `ANTHROPIC_API_KEY` for the worker to use it; `AI_MODEL` changes the model. Without a key, or if a model call fails, the facilitator still works using built-in heuristics, and job results say `engine: heuristic`.
 
 ## Test hooks (for automated grading)
 

@@ -18,7 +18,7 @@
                  │  LISTEN/NOTIFY     │ comments, notifications, ai_jobs                │
           ┌──────┴───────┐            └────────────────────────────────────────────────┘
           │    worker    │──internal HTTP──▶ sync (applies AI results as one tracked edit)
-          │ Kimi / Claude│
+          │   (Claude)   │
           └──────────────┘
 ```
 
@@ -27,7 +27,7 @@
 | web | `apps/web` | React chrome + an imperative Canvas 2D renderer (`board/controller.js`, `board/render.js`). Holds a Yjs replica of the board, synced over `y-websocket`, cached in IndexedDB. |
 | api | `apps/api` | Express. Sign-in (Better Auth, then a Mirro JWT), workspaces, boards, roles, share links, comments/mentions/notifications, version history, AI job queueing, the public object REST contract and the eval hooks. Serves the built web app and proxies `/sync` WebSockets so everything is one origin. |
 | sync | `apps/sync` | Holds live `Y.Doc`s in memory, speaks the y-websocket protocol, tells browsers when their notifications change, enforces read-only roles on the socket, persists updates, compacts snapshots, fans out over Redis, and exposes an internal HTTP API so REST and AI edits go through the same CRDT. |
-| worker | `apps/worker` | Claims `ai_jobs` with `FOR UPDATE SKIP LOCKED`, calls Kimi or Claude (structured JSON output) or a deterministic fallback, lays the result out and applies it through sync. |
+| worker | `apps/worker` | Claims `ai_jobs` with `FOR UPDATE SKIP LOCKED`, calls Claude (structured JSON output) or a deterministic fallback, lays the result out and applies it through sync. |
 | shared | `packages/shared` | The document model, tracked/undoable server actions, role logic and layout code, used by all of the above (and unit-tested on its own). |
 
 ## Document model
@@ -37,7 +37,7 @@ One `Y.Doc` per board:
 - `objects: Y.Map<id, Y.Map>`: one nested map per object. Each field (`x`, `y`, `w`, `h`, `fill`, `from`, `to`, `z`, ...) is its own entry; `text` is a `Y.Text`. Text styles (`fontSize`, `bold`, `italic`, `underline`, `align`, `color`) are entries too, so making a note bold while someone else recolours it or types in it keeps all three edits. They cover all of an object's text. Styling single words would need formatted text runs, which the REST API's plain `text` string can't express.
 - `actions: Y.Map<id, record>`: a log of server-side edits (AI results, version restores) together with their inverse.
 
-Connectors reference shapes by id (`from` / `to`) and are drawn edge-to-edge, so moving a shape moves its arrows without touching the connector. Deleting a shape also deletes its connectors in the same transaction.
+Connectors reference shapes by id (`from` / `to`) and are drawn edge-to-edge, so moving a shape moves its arrows without touching the connector. In the AI's diagrams a connector also has a `route`: the bends that take it around other shapes, each stored as an offset from the straight line between its two shapes, so they follow along when a shape is moved. Deleting a shape also deletes its connectors in the same transaction.
 
 ## How the CRDT resolves a conflict
 
@@ -88,7 +88,7 @@ This is reporting only. What is really sent is still decided by the Yjs handshak
 ## How the AI edit stays undoable for everyone
 
 1. `POST /api/boards/:id/ai/{cluster|diagram|summary|critique}` inserts an `ai_jobs` row and `NOTIFY`s the worker. The client polls the job for status and progress.
-2. The worker reads the board, calls the model with a JSON schema (`apps/worker/src/ai.js`; Kimi and Claude share one Messages API client), turns the answer into a change set with the pure layout functions in `packages/shared/src/layout.js`, and sends it to sync.
+2. The worker reads the board, calls the model with a JSON schema (`apps/worker/src/ai.js`), turns the answer into a change set, and sends it to sync. The model never sets coordinates: it groups notes, or names boxes and arrows and suggests a column and row for each box. Pure layout code does the rest: `packages/shared/src/layout.js` for groups and summaries, and `apps/worker/src/diagram.js` for diagrams, where the dagre library finds a free lane for every arrow and label. If the suggested cells make a worse picture than dagre's own arrangement, they are ignored.
 3. Sync applies it with `applyTrackedChange` as **one Yjs transaction**, and records in the shared `actions` map: the ids it created, the full contents of anything it deleted, and the `before`/`after` of every field it changed. Because that record is part of the document, every replica has it, so the undo information is synced too.
 4. Undo is `revertAction`: delete what was created, recreate what was deleted, and put back each field **only if it still holds the AI's value**. If a person moved a note after clustering, their move is kept. The revert is itself an ordinary CRDT edit, so it syncs to everyone.
    - In the AI panel, any editor can click "Undo for everyone" on any AI action.

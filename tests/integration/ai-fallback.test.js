@@ -1,6 +1,6 @@
 // When Claude can't answer, AI jobs must still finish using the built-in rules.
 // A local HTTP server stands in for the Claude API; nothing leaves the machine.
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import http from 'node:http';
 
 const reply = (status, body) => ({ status, body });
@@ -8,10 +8,12 @@ const message = (text, stop = 'end_turn') => reply(200, { id: 'msg_1', type: 'me
 const apiError = (status, type) => reply(status, { type: 'error', error: { type, message: type } });
 const notes = ['CI is slow', 'CI flaky', 'Deploys fail', 'Deploys on Friday'].map((text, i) => ({ id: `n${i}`, type: 'sticky', text }));
 
-let answer, calls, fake, AI;
+let answer, calls, sent, fake, AI;
 beforeAll(async () => {
-  fake = http.createServer((req, res) => {
+  fake = http.createServer(async (req, res) => {
     calls++;
+    sent = '';
+    for await (const chunk of req) sent += chunk;
     if (!answer) return req.socket.destroy();
     res.writeHead(answer.status, { 'content-type': 'application/json' }).end(JSON.stringify(answer.body));
   }).listen(0, '127.0.0.1');
@@ -19,6 +21,7 @@ beforeAll(async () => {
   process.env.ANTHROPIC_API_KEY = 'test-key';
   process.env.ANTHROPIC_BASE_URL = `http://127.0.0.1:${fake.address().port}`;
   delete process.env.AI_DISABLE;
+  delete process.env.AI_MODEL;
   AI = await import('../../apps/worker/src/ai.js');
 });
 afterAll(() => {
@@ -34,8 +37,18 @@ describe('falling back from Claude to the built-in rules', () => {
     const r = await AI.cluster(notes);
     expect(calls).toBe(1);
     expect(r.themes).toEqual([{ label: 'Delivery', noteIds: ['n0', 'n1', 'n2', 'n3'] }]);
-    expect(r.engine).not.toBe('heuristic');
+    expect(r.engine).toBe('claude-haiku-5-5');
     expect(r.fallback).toBeUndefined();
+    expect(JSON.parse(sent)).toMatchObject({ model: 'claude-haiku-5-5', output_config: { format: { type: 'json_schema' } } });
+  });
+
+  it('uses another model when AI_MODEL names one', async () => {
+    vi.stubEnv('AI_MODEL', 'claude-sonnet-5-6');
+    vi.resetModules();
+    const other = await import('../../apps/worker/src/ai.js');
+    vi.unstubAllEnvs();
+    expect((await other.cluster(notes)).engine).toBe('claude-sonnet-5-6');
+    expect(JSON.parse(sent).model).toBe('claude-sonnet-5-6');
   });
 
   it.each([

@@ -3,8 +3,9 @@
 // transaction through the sync service, so it is synced to everyone and undoable.
 import pg from 'pg';
 import { poolConfig, openPool, migrate } from '@mirro/shared/node';
-import { clusterChange, diagramChange, summaryChange, bounds, syncOrder, placeGroups, placeInFreeSpace } from '@mirro/shared';
+import { clusterChange, summaryChange, bounds, syncOrder, placeGroups, placeInFreeSpace } from '@mirro/shared';
 import * as AI from './ai.js';
+import { diagramChange } from './diagram.js';
 
 const INTERNAL_TOKEN = process.env.INTERNAL_TOKEN || 'dev-internal-token';
 const SYNC_URLS = (process.env.SYNC_INTERNAL_URLS || process.env.SYNC_INTERNAL_URL || 'http://localhost:4001').split(',').map((s) => s.trim());
@@ -56,9 +57,10 @@ export async function processJob(pool, job, log = console) {
     await progress(30, 'Designing the diagram');
     const d = await AI.diagram(String(input.prompt));
     await progress(80, `Drawing ${d.nodes.length} components`);
-    const change = placeInFreeSpace(diagramChange(d, at), objects);
+    const { suggested, ...drawn } = diagramChange(d, at);
+    const change = placeInFreeSpace(drawn, objects);
     const r = await sync('POST', `/internal/boards/${job.board_id}/actions`, { change, meta: { ...meta, label: `Diagram: ${d.title || input.prompt}`.slice(0, 120) } });
-    result = { actionId: r.actionId, title: d.title, nodes: d.nodes.length, edges: d.edges.length, engine: d.engine, fallback: d.fallback, frameId: r.created.frame };
+    result = { actionId: r.actionId, title: d.title, nodes: d.nodes.length, edges: d.edges.length, placement: suggested ? 'model' : 'rules', engine: d.engine, fallback: d.fallback, frameId: r.created.frame };
   } else if (job.kind === 'summary') {
     if (!objects.length) throw new Error('The board is empty');
     await progress(30, `Reading ${objects.length} objects`);
@@ -86,7 +88,7 @@ export async function processJob(pool, job, log = console) {
   } else {
     throw new Error(`unknown job kind ${job.kind}`);
   }
-  const message = result.fallback ? `Done. ${AI.PROVIDER} was unavailable, so this used the built-in rules` : 'Done';
+  const message = result.fallback ? 'Done. Claude was unavailable, so this used the built-in rules' : 'Done';
   await pool.query("UPDATE ai_jobs SET status = 'done', progress = 100, message = $3, result = $2, updated_at = now() WHERE id = $1", [job.id, JSON.stringify(result), message]);
   log.info?.(`[worker] ${job.kind} ${job.id} done`);
   return result;
@@ -154,8 +156,7 @@ export async function startWorker({ log = console } = {}) {
   const cleanUp = setInterval(failStuck, 60_000);
   await listen();
   pump();
-  const { model, keyName, hasKey } = AI.provider();
-  log.info?.(`[worker] ready (model: ${AI.aiEnabled() ? model : `built-in rules, ${hasKey ? 'AI_DISABLE is set' : `no ${keyName}`}`})`);
+  log.info?.(`[worker] ready (model: ${AI.aiEnabled() ? AI.MODEL : `built-in rules, ${AI.hasKey() ? 'AI_DISABLE is set' : 'no ANTHROPIC_API_KEY'}`})`);
   return {
     close: async () => { stopped = true; clearInterval(poll); clearInterval(cleanUp); await listener?.end(); await pool.end(); },
   };

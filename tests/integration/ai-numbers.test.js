@@ -1,5 +1,5 @@
-// The model is shown note numbers, not board ids, and its answer is mapped back to the
-// right notes. A local HTTP server stands in for the Claude API.
+// How the model's answers are read. It is shown note numbers, not board ids, and its answer
+// is mapped back to the right notes. A local HTTP server stands in for the Claude API.
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import http from 'node:http';
 
@@ -60,5 +60,16 @@ describe('reviewing a design', () => {
     expect(asked).toContain('API -> component 2\ncomponent 2 -> (nothing)');
     expect(asked).not.toContain('o_');
     expect(comments).toEqual([{ objectId: 'o_blank', comment: 'What is this?' }, { objectId: 'o_api', comment: 'Add a rate limit.' }]);
+  });
+});
+
+describe('drawing a diagram', () => {
+  it('gives each box the cell the model suggests for it, and copes with a missing one', async () => {
+    const nodes = [{ id: 'app', label: 'App', kind: 'client' }, { id: 'api', label: 'API', kind: 'service' }, { id: 'db', label: 'Database', kind: 'database' }];
+    const edges = [{ from: 'app', to: 'api', label: '' }, { from: 'api', to: 'db', label: 'reads' }];
+    answer = { title: 'Shop', nodes, edges, cells: [{ node: 'api', column: 1, row: 0 }, { node: 'app', column: 0, row: 0 }, { node: 'gone', column: 5, row: 5 }] };
+    const d = await AI.diagram('a shop');
+    expect(d).toMatchObject({ title: 'Shop', edges, nodes: [{ ...nodes[0], column: 0, row: 0 }, { ...nodes[1], column: 1, row: 0 }, nodes[2]] });
+    expect(d.nodes[2].column).toBeUndefined();
   });
 });
