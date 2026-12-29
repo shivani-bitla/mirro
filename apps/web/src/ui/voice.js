@@ -94,7 +94,26 @@ export function endVoice(key) {
   show(IDLE);
 }
 
+/** Stop, and wait until the last words are in. */
+export function finishVoice() {
+  const s = session;
+  if (!s) return Promise.resolve();
+  stopVoice();
+  return new Promise((resolve) => {
+    const off = subscribe(() => { if (session !== s) { off(); resolve(); } });
+    setTimeout(() => { if (session === s) endVoice(); }, 2000); // the browser never said it had stopped
+  });
+}
+
 // ---------- typing into a text box ----------
+/** Replace everything in a text box, as one undo step. */
+export function replaceText(el, text) {
+  el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+  el.setRangeText(text, 0, el.value.length, 'end');
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+}
+
 /** Words appear at the caret while they are spoken, the way an input method composes a word:
  *  they stay provisional until the browser is sure of them, and count as one undo step. */
 function textBox(el) {

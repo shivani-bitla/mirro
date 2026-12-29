@@ -673,6 +673,15 @@ export class CanvasController {
     this.store.stopCapturing();
   }
 
+  /** Give these objects these texts, as one undo step. */
+  setTexts(ids, texts) {
+    this.store.stopCapturing();
+    this.store.updateMany(ids.map((id, i) => [this.store.get(id), texts[i]]).filter(([o]) => o).map(([o, text]) => [
+      o.id, { text, ...(o.type === 'text' && { h: Math.max(o.h, textHeight({ ...o, text })) }) },
+    ]));
+    this.store.stopCapturing();
+  }
+
   /** Turn bold, italic or underline on for all of the selection, or off if all of it has it. */
   toggleTextStyle(key) {
     this.styleText({ [key]: !this.textSelection().every((o) => textStyle(o)[key]) });

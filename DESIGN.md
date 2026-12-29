@@ -74,6 +74,7 @@ Numbers that change in place, such as the zoom level, use equal-width digits so 
 - **Voice works wherever you write, and always the same way.** Every text box has a microphone in its bottom right corner: comments, the AI prompt, and names in dialogs. On the board, an open text box has a Speak button under it. All of them turn red while listening, and all of them stop with the same button, `Alt M` (`⌥ M` on a Mac) or Escape. Only one listens at a time.
 - **The toolbar's microphone goes by what you are doing.** It speaks into the text you are editing, or the object you have selected. With nothing selected, each sentence becomes a new sticky note, text, rectangle or ellipse, placed where nothing is covered.
 - **Spoken words appear where they will end up**, while you are still talking, and one sentence is one undo step. Voice does what typing would do, so selected text is replaced. Email addresses and passwords have no microphone, because speech gets them wrong and a password shouldn't be said out loud.
+- **Next to every microphone on a board is a button that corrects the sentence.** The AI fixes misheard words, grammar and repeated phrases, but keeps the meaning. It runs only when pressed, because people should decide when a machine rewrites them. The result goes straight into the text, and the same button then puts your own words back. That is quicker than approving a preview every time, and just as safe. If the AI fails, or the text changed while it was working, nothing is replaced. Names in dialogs don't have it, because they aren't sentences.
 - **A board opens fitted to the screen** the first time, and where you left it after that.
 - **Note shadows are three faint rectangles**, not a real blur, because a blur is slow when 2,000 notes are on screen. Below 22% zoom, notes drop the shadow and show text as grey bars.
 - **Light theme only for now.** Note colours carry meaning on a board, and a dark theme would need its own tested set.
@@ -81,5 +82,5 @@ Numbers that change in place, such as the zoom level, use equal-width digits so 
 ## Adding something new
 
 1. Use the variables in `styles.css`. A new hex value in a component is a sign that something is off.
-2. Reuse the pieces in `apps/web/src/ui/kit.jsx` (avatar, menu, role select) and `overlays.jsx` (dialogs, toasts). A new text box gets a `MicButton` from `Mic.jsx`.
+2. Reuse the pieces in `apps/web/src/ui/kit.jsx` (avatar, menu, role select) and `overlays.jsx` (dialogs, toasts). A new text box gets a `MicButton` from `Mic.jsx`, which brings the button that corrects the text.
 3. Check it with the keyboard only, and at 390 px wide.

@@ -96,6 +96,8 @@ This is reporting only. What is really sent is still decided by the Yjs handshak
 
 Per-user undo in general is `Y.UndoManager` with `trackedOrigins = {LOCAL}`: it only ever reverts edits made in this browser, never anybody else's.
 
+A `correct` job, from the button next to every microphone, runs the same way but never touches the board. It returns the corrected texts to the person who asked, and their browser puts them in as an ordinary edit, unless the text has changed since. It has no built-in rules to fall back on: if the model fails, the job fails and the words stay as they were. Other people can't see these jobs, because they can hold a comment that hasn't been posted yet.
+
 ## How notifications and comments arrive at once
 
 1. `addComment` in the api saves the comment and one `notifications` row for each person mentioned or replied to. It leaves out anyone who can't open the board any more.

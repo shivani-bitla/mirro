@@ -35,7 +35,7 @@ export async function processJob(pool, job, log = console) {
   const meta = { kind: `ai-${job.kind}`, by: job.user_id, byName: user?.name, jobId: job.id };
   const input = job.input || {};
   await progress(10, 'Reading the board');
-  const { objects } = await sync('GET', `/internal/boards/${job.board_id}/objects`);
+  const { objects } = job.kind === 'correct' ? {} : await sync('GET', `/internal/boards/${job.board_id}/objects`);
   const at = { x: Number(input.x) || 0, y: Number(input.y) || 0 };
   let result;
 
@@ -83,6 +83,8 @@ export async function processJob(pool, job, log = console) {
       [`n_${Math.random().toString(36).slice(2, 14)}`, job.user_id, job.board_id, String(comments.length)]);
     announce(job.board_id, job.user_id);
     result = { comments: comments.length, engine, fallback };
+  } else if (job.kind === 'correct') {
+    result = await AI.correct(input.texts); // whoever asked puts it in place; the board isn't touched
   } else {
     throw new Error(`unknown job kind ${job.kind}`);
   }

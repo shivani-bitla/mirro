@@ -8,10 +8,12 @@ const message = (text, stop = 'end_turn') => reply(200, { id: 'msg_1', type: 'me
 const apiError = (status, type) => reply(status, { type: 'error', error: { type, message: type } });
 const notes = ['CI is slow', 'CI flaky', 'Deploys fail', 'Deploys on Friday'].map((text, i) => ({ id: `n${i}`, type: 'sticky', text }));
 
-let answer, calls, fake, AI;
+let answer, calls, sent, fake, AI;
 beforeAll(async () => {
-  fake = http.createServer((req, res) => {
+  fake = http.createServer(async (req, res) => {
     calls++;
+    sent = '';
+    for await (const chunk of req) sent += chunk;
     if (!answer) return req.socket.destroy();
     res.writeHead(answer.status, { 'content-type': 'application/json' }).end(JSON.stringify(answer.body));
   }).listen(0, '127.0.0.1');
@@ -65,6 +67,26 @@ describe('falling back from Claude to the built-in rules', () => {
   });
 });
 
+describe('correcting what someone said', () => {
+  const said = ['the the server is down wen we deploy', 'what is a <cache>'];
+
+  it('returns the corrected texts in the order they were sent', async () => {
+    answer = message(JSON.stringify({ texts: [{ id: 2, text: 'What is a <cache>?' }, { id: 1, text: 'The server is down when we deploy. ' }] }));
+    expect((await AI.correct(said)).texts).toEqual(['The server is down when we deploy.', 'What is a <cache>?']);
+    expect(JSON.parse(JSON.parse(sent).messages[0].content)).toEqual([{ id: 1, text: said[0] }, { id: 2, text: said[1] }]);
+  });
+
+  it.each([
+    ['Claude is down', apiError(401, 'authentication_error')],
+    ['a text is missing', message(JSON.stringify({ texts: [{ id: 1, text: 'The server is down.' }] }))],
+    ['a text came back empty', message(JSON.stringify({ texts: [{ id: 1, text: 'The server is down.' }, { id: 2, text: ' ' }] }))],
+    ['it answered instead', message(JSON.stringify({ texts: [{ id: 1, text: 'The server is down.' }, { id: 2, text: 'A cache keeps copies. '.repeat(10) }] }))],
+  ])('fails instead of guessing when %s', async (_why, a) => {
+    answer = a;
+    await expect(AI.correct(said)).rejects.toThrow();
+  });
+});
+
 const stack = process.env.DATABASE_URL && process.env.REDIS_URL ? describe : describe.skip;
 stack('an AI job with Claude down', () => {
   let sync, api, worker, base;
@@ -102,5 +124,31 @@ stack('an AI job with Claude down', () => {
     expect(job.message).toContain('Claude was unavailable');
     const { objects } = await call('GET', `/api/boards/${s.board_id}/objects`, s.viewer_token);
     expect(objects.length).toBeGreaterThan(5);
+  });
+
+  it('hands a correction only to the person who asked, and leaves the board alone', async () => {
+    const s = await call('POST', '/api/eval/session');
+    const correct = (token, texts) => call('POST', `/api/boards/${s.board_id}/ai/correct`, token, { texts });
+    const finished = async (id) => {
+      let job;
+      for (let i = 0; i < 100 && !['done', 'failed'].includes(job?.status); i++) {
+        await new Promise((r) => setTimeout(r, 100));
+        job = await call('GET', `/api/ai/jobs/${id}`, s.commenter_token);
+      }
+      return job;
+    };
+    answer = message(JSON.stringify({ texts: [{ id: 1, text: 'We agreed.' }] }));
+    const { job_id: id } = await correct(s.commenter_token, ['we we agreed']);
+    expect(await finished(id)).toMatchObject({ status: 'done', result: { texts: ['We agreed.'] } });
+    expect(await call('GET', `/api/ai/jobs/${id}`, s.owner_token)).toMatchObject({ error: 'not_found' });
+    expect((await call('GET', `/api/boards/${s.board_id}/ai/jobs`, s.owner_token)).jobs).toEqual([]);
+    expect((await call('GET', `/api/boards/${s.board_id}/objects`, s.owner_token)).objects).toEqual([]);
+
+    answer = null;
+    expect(await finished((await correct(s.commenter_token, ['we we agreed'])).job_id)).toMatchObject({ status: 'failed' });
+
+    expect(await correct(s.viewer_token, ['hello'])).toMatchObject({ error: 'forbidden' });
+    for (const texts of [undefined, [], [' '], [1]]) expect(await correct(s.editor_token, texts)).toMatchObject({ error: 'texts_required' });
+    expect(await correct(s.editor_token, ['x'.repeat(10_001)])).toMatchObject({ error: 'too_long' });
   });
 });
