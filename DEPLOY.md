@@ -139,6 +139,16 @@ Sign-in attempts are limited per visitor using the `x-vercel-forwarded-for` head
 
 Everyone on one network shares an address, so each address gets 30 sign-ups and 10 sign-ins in 10 seconds, enough for a group to join together. Further sign-ups wait in line, up to 100 per address, and are let in two a second; the sign-up page shows each person their place. The line is kept in the api's memory, so restarting the api empties it.
 
+## Deploying by itself from GitHub (optional)
+
+With one key, GitHub updates the backend on every push to main and then tries the live site (`.github/workflows/deploy.yml`). Without the key, the workflow does nothing. It is written for the single service at the end of this page, named `mirro`.
+
+1. Railway: open the project → **Settings → Tokens**, and create a token for the **production** environment. It works for that environment only.
+2. GitHub: **Settings → Secrets and variables → Actions → New repository secret**, with the name `RAILWAY_TOKEN` and the token as its value. Never put the token in the code, because the repository is public.
+3. **Actions → Deploy backend → Run workflow** deploys main now. After that, every push to main does it.
+
+To stop it, delete the token in Railway.
+
 ## Keeping it up until the deadline
 
 - Each service: **Settings → Deploy → Restart policy: Always**.

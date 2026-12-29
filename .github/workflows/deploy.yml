@@ -1,0 +1,40 @@
+# Vercel puts every push to main on the web page by itself. This does the same for the
+# backend on Railway, then tries the live site.
+name: Deploy backend
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
+  workflow_dispatch: # the "Run workflow" button on the Actions page
+
+permissions:
+  contents: read
+
+concurrency: railway # one at a time
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # a Railway project token, added in the repository's settings (see DEPLOY.md)
+      RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+    steps:
+      - if: env.RAILWAY_TOKEN == ''
+        run: echo "::notice::Nothing was deployed, because the RAILWAY_TOKEN secret is not set."
+      - if: env.RAILWAY_TOKEN != ''
+        uses: actions/checkout@v4
+      - if: env.RAILWAY_TOKEN != ''
+        uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Deploy, and wait until the new version is running
+        if: env.RAILWAY_TOKEN != ''
+        # with CI set, the command would stop watching once the image is built
+        run: env -u CI npx --yes @railway/cli@5 up --service mirro
+      - name: Try the live site on a new test board
+        if: env.RAILWAY_TOKEN != ''
+        shell: bash # so that a failure before the pipe counts
+        run: node tests/load/eval-load.js 100 10 | grep -v token=
+        env:
+          MIRRO_URL: https://mirro-beta.vercel.app
