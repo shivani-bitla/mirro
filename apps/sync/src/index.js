@@ -62,7 +62,13 @@ export async function startSync({ port = PORT, log = console } = {}) {
     json(res, 500, { error: 'internal_error' });
   }));
 
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 20 * 1024 * 1024 });
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: 20 * 1024 * 1024,
+    // A whole board is one large message, and about a quarter of the size compressed. Cursors and
+    // single edits stay below the threshold: compressing those costs time and saves nothing.
+    perMessageDeflate: { threshold: 8 * 1024, serverNoContextTakeover: true, clientNoContextTakeover: true },
+  });
   server.on('upgrade', async (req, socket, head) => {
     socket.on('error', () => socket.destroy()); // it can drop while we check the role
     try {

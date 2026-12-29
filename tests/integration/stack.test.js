@@ -572,6 +572,33 @@ d('Mirro stack', () => {
     await proxy.close();
   });
 
+  it('sends a whole board compressed, but not to a browser that can not read that', async () => {
+    const t = (await http('POST', '/api/eval/session')).body;
+    const words = 'users want faster checkout dark mode onboarding is confusing payments fail on slow networks'.split(' ');
+    const { doc, p } = await connect(syncA.port, t.board_id, t.owner_token);
+    doc.transact(() => {
+      for (let i = 0; i < 500; i++) createObject(doc, { type: 'sticky', x: i * 7, y: i * 13, w: 200, h: 200, text: `${words[i % 14]} ${words[(i * 5) % 14]} ${words[(i * 11) % 14]} ${i}` });
+    });
+    await until(async () => (await http('GET', `/api/boards/${t.board_id}/objects`, t.viewer_token)).body.objects.length === 500);
+    p.destroy();
+    const open = (options) => new Promise((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${syncA.port}/sync/${t.board_id}?token=${t.viewer_token}`, options);
+      let socket;
+      ws.on('upgrade', (res) => { socket = res.socket; });
+      ws.on('open', () => ws.send(Uint8Array.of(0, 0, 1, 0))); // sync step 1: "I have nothing yet"
+      ws.on('message', (data) => {
+        if (data[0] !== 0 || data[1] !== 1) return; // sync step 2 brings the board
+        resolve({ board: data.length, received: socket.bytesRead });
+        ws.close();
+      });
+      ws.on('error', reject);
+    });
+    const [packed, plain] = await Promise.all([open(), open({ perMessageDeflate: false })]);
+    expect(plain.board).toBe(packed.board);
+    expect(plain.received).toBeGreaterThan(plain.board);
+    expect(packed.received).toBeLessThan(packed.board / 2);
+  });
+
   it('survives a malformed frame', async () => {
     const ws = new WebSocket(`ws://127.0.0.1:${syncA.port}/sync/${s.board_id}?token=${s.viewer_token}`);
     await new Promise((resolve) => ws.on('open', resolve));
