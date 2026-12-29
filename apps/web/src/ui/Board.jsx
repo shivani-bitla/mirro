@@ -1,6 +1,6 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  BringToFront, ChevronDown, Circle, Download, Frame, Hand, History, LayoutTemplate, Maximize, MessageSquare, Mic, Minus,
+  BringToFront, ChevronDown, Circle, Download, Frame, Hand, History, LayoutTemplate, Maximize, MessageCirclePlus, MessageSquare, Mic, Minus,
   MousePointer2, MoveUpRight, Plus, Redo2, SendToBack, Share2, Square, StickyNote, Trash2, Type, Undo2, WandSparkles, X,
 } from 'lucide-react';
 import { api, auth } from '../api.js';
@@ -10,6 +10,7 @@ import { CanvasController, STICKY_COLORS } from '../board/controller.js';
 import { exportPNG, exportSVG, exportPDF } from '../board/export.js';
 import { TEMPLATES } from '../board/templates.js';
 import Notifications from './Notifications.jsx';
+import BoardComments from './BoardComments.jsx';
 import CommentsPanel from './CommentsPanel.jsx';
 import AIPanel from './AIPanel.jsx';
 import HistoryPanel from './HistoryPanel.jsx';
@@ -21,12 +22,15 @@ import { Avatar, Menu, plural, roleLabel } from './kit.jsx';
 import { Mark } from './icons.jsx';
 import { askConfirm, askText } from './overlays.jsx';
 import { EditorMic, VoiceBar, useBoardVoice } from './Mic.jsx';
+import { useComments } from './useComments.js';
 import { VOICE_KEY, endVoice, voiceSupported } from './voice.js';
+import { pinPoint } from '../board/pins.js';
 
 const TOOLS = [
   ['select', MousePointer2, 'Select', 'V'], ['hand', Hand, 'Pan', 'H'], null,
   ['sticky', StickyNote, 'Sticky note', 'S'], ['text', Type, 'Text', 'T'], ['rect', Square, 'Rectangle', 'R'],
   ['ellipse', Circle, 'Ellipse', 'O'], ['connector', MoveUpRight, 'Connector: drag from shape to shape', 'C'], ['frame', Frame, 'Frame', 'F'], null,
+  ['comment', MessageCirclePlus, 'Comment', 'M'],
 ];
 const PANELS = [['comments', 'Comments', MessageSquare], ['ai', 'AI facilitator', WandSparkles], ['history', 'History', History]];
 const STATUS = { live: 'Live', offline: 'Offline, edits are saved here', connecting: 'Connecting…' };
@@ -48,6 +52,9 @@ export default function Board({ boardId, user, onLogout }) {
   const [share, setShare] = useState(false);
   const [, setTick] = useState(0);
   const [hud, setHud] = useState(null);
+  const comments = useComments(boardId, store, user);
+  const [comment, setComment] = useState(null); // the open comment box, see BoardComments
+  const [drafts] = useState(() => new Map());
   const [justJoined] = useState(() => location.hash.endsWith('?joined')); // through a share link
 
   // declared before the store's effect, so that the last spoken words are saved before the store closes
@@ -73,23 +80,49 @@ export default function Board({ boardId, user, onLogout }) {
     return () => { stopWatching(); off(); s.awareness.off('change', onAw); s.destroy(); setStore(null); };
   }, [meta?.role, boardId, error]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  /** Open the comment box at a place, for a new comment. */
+  const startComment = (at) => {
+    ctlRef.current.select([]);
+    setComment(at);
+  };
+  /** Go to a conversation on the board. False if it has no spot there. */
+  const showThread = (thread) => {
+    const at = pinPoint(thread, (id) => store.get(id));
+    if (!at) return false;
+    if (matchMedia(SMALL_SCREEN).matches) setPanel(null); // it covers the board
+    ctlRef.current.select([]);
+    ctlRef.current.showPoint(at);
+    setComment({ id: thread.id });
+    return true;
+  };
+  // a click next to the box closes it, unless something is written in it; Escape always does
+  const leaveComment = (escape) => comment && (escape || !drafts.has(comment.id || 'new')) && setComment(null);
+  const act = useRef(null);
+  act.current = { startComment, showThread, leaveComment, find: comments.find };
+
   useEffect(() => {
     if (!store) return;
-    const ctl = new CanvasController({ canvas: canvasRef.current, host: hostRef.current, store, onChange: setUi });
+    const ctl = new CanvasController({
+      canvas: canvasRef.current, host: hostRef.current, store, onChange: setUi,
+      onComment: (at) => act.current.startComment(at), onAway: (escape) => act.current.leaveComment(escape),
+    });
     ctlRef.current = ctl;
+    setTick((t) => t + 1); // draw what needs the controller
     window.mirro = { store, ctl }; // handy for debugging and automated tests
     // links from notifications: ?comment=<id>&focus=<object id>
-    const followLink = () => {
+    const followLink = async () => {
       if (!location.hash.startsWith(`#/b/${boardId}?`)) return; // no parameters, or on the way to another board
       const params = new URLSearchParams(location.hash.split('?')[1]);
       const id = params.get('focus');
       if (!id && !params.get('comment')) return;
       if (id && !store.get(id) && !store.synced) return; // not loaded yet: runs again after the sync
+      // drop the parameters, so that clicking the same notification again changes the address
+      history.replaceState(null, '', `#/b/${boardId}`);
+      const thread = params.get('comment') && await act.current.find(params.get('comment'));
+      if (ctlRef.current !== ctl || (thread && act.current.showThread(thread))) return;
       if (id && store.get(id)) ctl.focusObject(id);
       else ctl.select([]);
       setPanel('comments');
-      // drop the parameters, so that clicking the same notification again changes the address
-      history.replaceState(null, '', `#/b/${boardId}`);
     };
     const offLink = store.on((t) => (t === 'load' || t === 'status') && followLink());
     window.addEventListener('hashchange', followLink);
@@ -143,6 +176,12 @@ export default function Board({ boardId, user, onLogout }) {
     setMeta({ ...meta, board: { ...meta.board, title } });
   };
 
+  const addComment = () => {
+    if (matchMedia(SMALL_SCREEN).matches) setPanel(null); // it covers the board
+    ctl.setTool('comment');
+    ctl.canvas.focus(); // Enter comments in the middle of the screen, Escape cancels
+  };
+
   const setColor = (fill) => {
     ctl.lastStickyColor = fill;
     store.updateMany(fillable.map((o) => [o.id, { fill }]));
@@ -153,9 +192,6 @@ export default function Board({ boardId, user, onLogout }) {
     const z = front ? Math.max(...zs) + 1 : Math.min(...zs) - 1;
     store.updateMany(sel.map((o, i) => [o.id, { z: z + (front ? i : -i) }]));
   };
-
-  const onFocusObject = useCallback((id) => ctlRef.current?.focusObject(id), []);
-  const onCounts = useCallback((m) => ctlRef.current?.setCommentCounts(m), []);
 
   if (error?.link) return <LinkEnded link={error.link} user={user} joined />;
   if (error) return <div className="center"><h1>This board can't be opened</h1><p className="muted">{error.message}{error.status === 404 && `. You're signed in as ${user.name}; if it belongs to another account, sign in with that one.`}</p><a className="button" href="#/">Back to all boards</a></div>;
@@ -222,7 +258,7 @@ export default function Board({ boardId, user, onLogout }) {
               const [t, Icon, label, key] = tool;
               return (
                 <button key={t} className="tool" aria-pressed={ui.tool === t} aria-label={label} data-tip={label} data-key={key}
-                  disabled={ro && !['select', 'hand'].includes(t)} onClick={() => ctl?.setTool(t)}><Icon size={19} strokeWidth={1.8} /></button>
+                  disabled={t === 'comment' ? !store?.canComment : ro && !['select', 'hand'].includes(t)} onClick={() => ctl?.setTool(t)}><Icon size={19} strokeWidth={1.8} /></button>
               );
             })}
             <button className={`tool ${voice.on ? 'rec' : ''}`} aria-pressed={voice.on} aria-label={voice.label} data-tip={voice.label} data-key={VOICE_KEY}
@@ -235,16 +271,27 @@ export default function Board({ boardId, user, onLogout }) {
           {voice.adding && <VoiceBar kind={voice.kind} make={voice.make} />}
           {ui.editor && voiceSupported && !styled.length && <EditorMic editor={ui.editor} spot={ui.micSpot} />}
 
-          {sel.length > 0 && !ro && (
+          {ui.tool === 'comment' && (
+            <div className="comment-hint" onMouseDown={noFocus}>Click where your comment goes<button onClick={() => ctl.setTool('select')}>Cancel</button></div>
+          )}
+
+          {(sel.length === 1 ? store.canComment : sel.length > 0 && !ro) && (
             <div className="selbar floating" role="toolbar" aria-label="Selection" onMouseDown={noFocus}>
-              {fillable.length > 0 && [...STICKY_COLORS, '#ffffff'].map((c, i) => (
+              {!ro && fillable.length > 0 && [...STICKY_COLORS, '#ffffff'].map((c, i) => (
                 <button key={c} className="swatch" style={{ background: c }} aria-label={COLOR_NAMES[i] || 'White'} title={COLOR_NAMES[i] || 'White'} aria-pressed={fill === c} onClick={() => setColor(c)} />
               ))}
-              {fillable.length > 0 && <div className="sep" />}
-              <button className="tool" onClick={() => bringFront(true)} aria-label="Bring to front" title="Bring to front"><BringToFront size={18} strokeWidth={1.8} /></button>
-              <button className="tool" onClick={() => bringFront(false)} aria-label="Send to back" title="Send to back"><SendToBack size={18} strokeWidth={1.8} /></button>
-              <button className="tool" onClick={() => { store.remove(ui.selection); ctl.select([]); }} aria-label="Delete" title="Delete (Del)"><Trash2 size={18} strokeWidth={1.8} /></button>
-              {sel.length > 1 && <span className="muted small count-label">{sel.length} selected</span>}
+              {!ro && fillable.length > 0 && <div className="sep" />}
+              {!ro && <>
+                <button className="tool" onClick={() => bringFront(true)} aria-label="Bring to front" title="Bring to front"><BringToFront size={18} strokeWidth={1.8} /></button>
+                <button className="tool" onClick={() => bringFront(false)} aria-label="Send to back" title="Send to back"><SendToBack size={18} strokeWidth={1.8} /></button>
+                <button className="tool" onClick={() => { store.remove(ui.selection); ctl.select([]); }} aria-label="Delete" title="Delete (Del)"><Trash2 size={18} strokeWidth={1.8} /></button>
+              </>}
+              {sel.length > 1 ? <span className="muted small count-label">{sel.length} selected</span> : (
+                <>
+                  {!ro && <div className="sep" />}
+                  <button className="tool comment-btn" aria-label="Comment" title="Comment" onClick={() => startComment({ object_id: sel[0].id })}><MessageCirclePlus size={18} strokeWidth={1.8} /><span className="wide-only">Comment</span></button>
+                </>
+              )}
             </div>
           )}
 
@@ -262,7 +309,9 @@ export default function Board({ boardId, user, onLogout }) {
             {hud && <span className="muted small hud" title={`${hud.drawn} on screen, drawn in ${hud.frameMs.toFixed(1)} ms per frame`}>{plural(hud.count, 'object')} · {hud.frameMs.toFixed(1)} ms</span>}
           </div>
 
-          {isEmpty && (
+          {ctl && store && <BoardComments ctl={ctl} store={store} me={user} comments={comments} open={comment} setOpen={setComment} drafts={drafts} />}
+
+          {isEmpty && ui.tool !== 'comment' && !comment && (
             <>
               <div className="empty-hint"><b>Double-click anywhere to add a sticky note</b><span>or press S, then click where you want it</span></div>
               <div className="starters" onMouseDown={noFocus}>
@@ -279,14 +328,13 @@ export default function Board({ boardId, user, onLogout }) {
           )}
         </div>
 
-        {/* the comments panel stays mounted: it also feeds the comment counts on the canvas */}
         <aside className="sidepanel" hidden={!panel}>
           <div className="tabs" role="tablist">
             {PANELS.map(([k, l]) => <button key={k} role="tab" aria-selected={panel === k} onClick={() => setPanel(k)}>{l}</button>)}
             <div className="spacer" />
             <button className="icon-btn" aria-label="Close panel" title="Close panel" onClick={() => setPanel(null)}><X size={18} /></button>
           </div>
-          {store && <CommentsPanel hidden={panel !== 'comments'} boardId={boardId} role={meta.role} me={user} selection={ui.selection} store={store} onFocus={onFocusObject} onCounts={onCounts} />}
+          {store && panel === 'comments' && <CommentsPanel store={store} me={user} comments={comments} openId={comment?.id} onOpen={showThread} onAdd={addComment} drafts={drafts} />}
           {store && panel === 'ai' && <AIPanel boardId={boardId} role={meta.role} store={store} ctlRef={ctlRef} selection={ui.selection} />}
           {store && panel === 'history' && <HistoryPanel boardId={boardId} role={meta.role} />}
         </aside>

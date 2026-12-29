@@ -153,22 +153,29 @@ test('voice types into shapes, text and frames on the board, live for other peop
 });
 
 test('voice types comments, AI prompts and names, and only one microphone listens at a time', async () => {
-  const comment = page.getByLabel('Comment', { exact: true });
+  const comment = page.getByRole('textbox', { name: 'Comment' });
+  const mic = page.locator('.comment-box .mic');
+  const openBox = async () => { await page.keyboard.press('m'); await page.locator('.canvas-host > canvas').click(); };
+  await openBox();
   await comment.fill('Looks good. Thanks');
   await comment.evaluate((el) => el.setSelectionRange(11, 11));
-  await page.locator('.composer .mic').click();
+  await mic.click();
   await hear(page, 'ship it', false);
   await expect(comment).toHaveValue('Looks good. Ship it Thanks');
   await page.getByRole('button', { name: 'Post comment' }).click();
   await expect(page.locator('.comment-body')).toHaveText('Looks good. Ship it Thanks');
-  await expect(comment).toHaveValue('');
+  await expect(comment).toHaveCount(0);
   expect(await listening(page)).toBe(false);
 
-  await comment.click();
+  await openBox();
   await page.keyboard.press('Alt+m');
-  await expect(page.locator('.composer .mic')).toHaveAttribute('aria-pressed', 'true');
+  await expect(mic).toHaveAttribute('aria-pressed', 'true');
+  await hear(page, 'one more thing', false);
+  await page.keyboard.press('Escape'); // stops listening first, and only then closes the box
+  await expect(comment).toHaveValue('One more thing');
+  await mic.click();
   await toolbarMic().click();
-  await expect(page.locator('.composer .mic')).toHaveAttribute('aria-pressed', 'false');
+  await expect(mic).toHaveAttribute('aria-pressed', 'false');
   await expect(page.locator('.voice-bar')).toBeVisible();
 
   // the example prompt is replaced; a prompt of your own is added to
@@ -228,7 +235,10 @@ test('voice says why it stopped, carries on through long talks, and stays out of
   await plain.addInitScript(() => { window.SpeechRecognition = window.webkitSpeechRecognition = undefined; });
   await plain.goto(`/#/b/${session.board_id}?token=${session.owner_token}`);
   await expect(plain.getByRole('button', { name: 'Voice needs Chrome or Safari' })).toBeDisabled();
-  await expect(plain.getByLabel('Comment', { exact: true })).toBeVisible();
+  await plain.waitForFunction(() => window.mirro?.store?.synced);
+  await plain.keyboard.press('m');
+  await plain.locator('.canvas-host > canvas').click();
+  await expect(plain.getByRole('textbox', { name: 'Comment' })).toBeVisible();
   await expect(plain.locator('.mic')).toHaveCount(0);
   await plain.context().close();
 });

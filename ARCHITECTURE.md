@@ -103,9 +103,11 @@ Per-user undo in general is `Y.UndoManager` with `trackedOrigins = {LOCAL}`: it 
 3. While someone is signed in, their page keeps a second WebSocket open, `/sync/me/notifications`. Sync holds these by user id (`apps/sync/src/bells.js`) and sends the word `changed` to the right ones.
 4. The browser fetches `GET /api/notifications` and redraws the bell.
 
-Comments use the same call. When one is added, edited, resolved or deleted, `/internal/notify` also carries the board id, and sync tells everyone who has that board open, mentioned or not. This goes over the board's own WebSocket as a message type of ours (`MSG_COMMENTS_CHANGED`) next to the Yjs ones, and the comments panel fetches the list again.
+Comments use the same call. When one is added, edited, resolved or deleted, `/internal/notify` also carries the board id, and sync tells everyone who has that board open, mentioned or not. This goes over the board's own WebSocket as a message type of ours (`MSG_COMMENTS_CHANGED`) next to the Yjs ones, and the page fetches the list again.
 
-The message carries no content, so Postgres stays the only source of the list and the unread count, and a repeated or late message does no harm. A lost message does little: the browser also fetches on every reconnect, and once a minute (every 10 seconds while it has no connection, `bell.js` and `CommentsPanel.jsx` in `apps/web/src`).
+The message carries no content, so Postgres stays the only source of the list and the unread count, and a repeated or late message does no harm. A lost message does little: the browser also fetches on every reconnect, and once a minute (every 10 seconds while it has no connection, `bell.js` and `ui/useComments.js` in `apps/web/src`).
+
+A comment stores where its pin sits (`x`, `y`): as a share of the object's width and height when it is about one, or as board coordinates when it isn't. Moving an object therefore never touches the comments table, and every browser works out the pin's place from the live CRDT object (`apps/web/src/board/pins.js`).
 
 This needed no faster store. Saving a notification through the api and reading it back takes about 20 ms in total. The wait of up to 10 seconds came from the browser only asking every 10 seconds. The bell now changes in about 30 ms on one machine, plus the network's travel time.
 

@@ -25,6 +25,7 @@ export class BoardStore {
     this.user = user;
     this.role = role;
     this.readOnly = !['editor', 'owner'].includes(role);
+    this.canComment = role !== 'viewer';
     const { doc, provider } = takeConnection(boardId, token);
     this.doc = doc;
     this.objects = this.doc.getMap('objects');

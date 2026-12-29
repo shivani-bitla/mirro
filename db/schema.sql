@@ -139,6 +139,11 @@ CREATE TABLE IF NOT EXISTS comments (
   resolved BOOLEAN NOT NULL DEFAULT FALSE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- Where the pin sits. With an object: a share of its width and height (0 to 1), so it stays on the
+-- same part when the object moves or is resized; on a line, x is the share of its length. Without
+-- one: board coordinates. Both are null for comments made without pointing at a spot.
+ALTER TABLE comments ADD COLUMN IF NOT EXISTS x DOUBLE PRECISION;
+ALTER TABLE comments ADD COLUMN IF NOT EXISTS y DOUBLE PRECISION;
 CREATE INDEX IF NOT EXISTS comments_board_idx ON comments (board_id, created_at);
 
 CREATE TABLE IF NOT EXISTS notifications (

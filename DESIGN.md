@@ -58,6 +58,13 @@ Numbers that change in place, such as the zoom level, use equal-width digits so 
 ## Decisions worth explaining
 
 - **The toolbar floats and the side panel closes**, so the board can use nearly the whole window.
+- **You comment on the thing itself.** Press the comment button or M, click, and the box opens at that spot, so nobody has to select first and then look for a text box in a side panel. What you point at gets an outline, and a line at the top of the box says what the comment is about. Enter posts, Shift+Enter starts a new line.
+
+  ![Writing a comment next to the note it is about](docs/screens/comment.png)
+
+- **A pin marks each conversation**, with the picture of who started it and the number of messages. Its lower left tip is the exact spot. On an object, that spot is kept as a share of its size, so the pin stays on the same part when the object is moved or resized. Pins keep their size while you zoom, and shrink to half on a board seen from afar. Pins are HTML buttons over the canvas, so they work with the keyboard and screen readers.
+- **Unsent comments are kept.** A click elsewhere closes an empty box, but not one with text in it. After Escape or the close button, the text is back the next time you open a box there.
+- **The Comments panel is the list of everything**, including comments about the whole board, on deleted objects and, if you want, resolved ones. A click on what a comment is about goes to its pin.
 - **Text styles float next to the text; fill colour, order and delete stay at the top.** The text bar sits above what you selected, moves below it near the top of the screen, and hides while you drag. Its menus open away from the text, so you see the change as you make it. Clicking in it doesn't end your typing.
 - **A text style covers the whole note, shape or text box**, not single words. That suits short notes, and keeps the text a plain string for the AI and the API. Notes and shapes still shrink their text when it doesn't fit, and the size menu then says which size is shown. Text boxes grow instead.
 - **Board cards show the real board.** The preview uses the same drawing code as the canvas and only loads when the card scrolls into view.

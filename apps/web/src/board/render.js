@@ -1,7 +1,7 @@
 // Canvas 2D renderer. Draws only what intersects the viewport, caches wrapped
 // text per object, and drops detail when zoomed far out, which keeps panning
 // smooth on 2,000+ object boards.
-import { ACCENT, INK, LINE_STROKE, NOTE, SHAPE_STROKE, ZONE } from '@mirro/shared';
+import { INK, LINE_STROKE, NOTE, SHAPE_STROKE, ZONE } from '@mirro/shared';
 import { connectorPoints, intersects, rectOf } from './geometry.js';
 import { TEXT_PAD, textStyle } from './textStyle.js';
 
@@ -248,28 +248,6 @@ export function drawScene(ctx, objects, { view, zoom, get, editingId }) {
     drawn++;
   }
   return drawn;
-}
-
-/** Open comment counts, on the right edge of their object just below the corner's resize handle. */
-export function drawCommentCounts(ctx, counts, { view, zoom, get }) {
-  const s = 22 / Math.max(zoom, 0.4);
-  for (const [id, n] of counts) {
-    const o = get(id);
-    if (!o || o.type === 'connector' || !intersects(rectOf(o), view)) continue;
-    const cx = o.x + o.w, cy = o.y + s * 1.05;
-    ctx.fillStyle = ACCENT;
-    ctx.strokeStyle = '#fff';
-    ctx.lineWidth = s * 0.1;
-    ctx.beginPath();
-    ctx.arc(cx, cy, s / 2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = '#fff';
-    ctx.font = `600 ${s * 0.55}px ${FONT}`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(String(n), cx, cy + 1);
-  }
 }
 
 export function drawGrid(ctx, view, zoom) {

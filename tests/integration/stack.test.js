@@ -450,6 +450,18 @@ d('Mirro stack', () => {
     expect(versions.some((x) => x.kind === 'pre-restore')).toBe(true);
   });
 
+  it('a comment remembers the spot it was made at', async () => {
+    const B = `/api/boards/${s.board_id}`;
+    const say = async (body) => (await http('POST', `${B}/comments`, s.commenter_token, body)).body.comment;
+    const spot = await say({ body: 'here', x: -40.5, y: 1200 });
+    const reply = await say({ body: 'a reply sits where its thread does', parent_id: spot.id, x: 1, y: 1 });
+    const onObject = await say({ body: 'on this part', object_id: 'o_1', x: 0.25, y: 0 });
+    const nowhere = await say({ body: 'no usable spot', object_id: 'o_1', x: '5', y: null });
+    const { comments } = (await http('GET', `${B}/comments`, s.viewer_token)).body;
+    const saved = (c) => { const { object_id, x, y } = comments.find((o) => o.id === c.id); return [object_id, x, y]; };
+    expect([spot, reply, onObject, nowhere].map(saved)).toEqual([[null, -40.5, 1200], [null, null, null], ['o_1', 0.25, 0], ['o_1', null, null]]);
+  });
+
   it('comments with @mentions notify the mentioned member', async () => {
     const B = `/api/boards/${s.board_id}`;
     const members = (await http('GET', `${B}/members`, s.owner_token)).body.members;
