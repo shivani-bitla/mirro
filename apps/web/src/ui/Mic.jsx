@@ -4,6 +4,7 @@ import { Circle, Mic, Square, StickyNote, Type } from 'lucide-react';
 import { DEFAULTS } from '@mirro/shared';
 import { STICKY_COLORS } from '../board/controller.js';
 import { textHeight } from '../board/render.js';
+import { startAsBody } from '../board/textStyle.js';
 import { splitNotes } from '../board/speech.js';
 import { VOICE_KEY, endVoice, offerMic, speakInto, startVoice, stopVoice, useVoiceKey, useVoiceWords, voiceSupported } from './voice.js';
 
@@ -60,7 +61,7 @@ export function useBoardVoice(store, ctlRef, ui) {
     let last = null;
     const add = (words) => splitNotes(words).forEach((text) => {
       const type = kindRef.current;
-      const fields = { type, text, w: DEFAULTS[type].w, h: DEFAULTS[type].h };
+      const fields = { type, text, w: DEFAULTS[type].w, h: DEFAULTS[type].h, ...startAsBody(type) };
       if (type === 'sticky') fields.fill = STICKY_COLORS[colorRef.current++ % STICKY_COLORS.length];
       if (type === 'text') fields.h = textHeight(fields);
       Object.assign(fields, ctl.freeSpot(fields.w, fields.h));

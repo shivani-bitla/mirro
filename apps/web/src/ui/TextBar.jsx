@@ -4,7 +4,7 @@ import React, { useEffect, useRef } from 'react';
 import { Bold, ChevronDown, Italic, TextAlignCenter, TextAlignEnd, TextAlignStart, Underline } from 'lucide-react';
 import { TEXT } from '@mirro/shared';
 import { layoutText } from '../board/render.js';
-import { ALIGNS, TEXT_SIZES, textStyle } from '../board/textStyle.js';
+import { ALIGNS, NAMED_STYLES, styleName, TEXT_SIZES, textStyle } from '../board/textStyle.js';
 import { Menu } from './kit.jsx';
 
 const TOGGLES = [['bold', 'Bold', Bold, 'B'], ['italic', 'Italic', Italic, 'I'], ['underline', 'Underline', Underline, 'U']];
@@ -20,15 +20,25 @@ export default function TextBar({ ctl, objects, children }) {
     return () => ctl.setTextBar(null);
   }, [ctl]);
 
-  const styles = objects.map(textStyle);
+  const styles = objects.map((o) => ({ ...textStyle(o), name: styleName(o) }));
   /** The value all of the selected text has, or null if it differs. */
   const shared = (key) => (styles.every((s) => s[key] === styles[0][key]) ? styles[0][key] : null);
-  const size = shared('size'), align = shared('align'), color = shared('color');
+  const name = shared('name'), size = shared('size'), align = shared('align'), color = shared('color');
   const AlignIcon = ALIGN_ICONS[align || 'left'];
   const shown = objects.length === 1 && objects[0].text ? layoutText(objects[0]).size : size;
 
   return (
     <div className="textbar floating" role="toolbar" aria-label="Text styles" ref={ref} onMouseDown={(e) => e.preventDefault()}>
+      <Menu className="left styles" trigger={(p) => (
+        <button {...p} className="tool style-btn" aria-label={`Text style, ${name ?? 'none'}`} title="Text style"><span>{name ?? 'Style'}</span><ChevronDown size={13} /></button>
+      )}>
+        {(close) => Object.entries(NAMED_STYLES).map(([n, s]) => (
+          <button key={n} className="item" aria-label={n} aria-pressed={n === name} onClick={() => { close(); ctl.styleText(s); }}>
+            <span style={{ fontSize: 11 + s.fontSize * 0.18, fontWeight: s.bold ? 700 : 400, color: s.color, textTransform: s.caps ? 'uppercase' : 'none' }}>{n}</span>
+            <span className="muted">{s.fontSize}</span>
+          </button>
+        ))}
+      </Menu>
       <Menu className="left" trigger={(p) => (
         <button {...p} className="tool size-btn" aria-label={`Text size, ${size ?? 'mixed'}`} title="Text size">{size ?? '–'}<ChevronDown size={13} /></button>
       )}>

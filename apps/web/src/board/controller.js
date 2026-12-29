@@ -2,7 +2,7 @@
 // text editing overlay, and the render loop. React only renders chrome around it.
 import { drawCommentCounts, drawScene, drawGrid, drawObject, FONT, layoutText, onFontsLoaded, textBox, textHeight } from './render.js';
 import { connectorPoints, distToSegment, intersects, contains, boundsOf, rectOf } from './geometry.js';
-import { hasTextStyle, TEXT_PAD, textStyle } from './textStyle.js';
+import { hasTextStyle, startAsBody, TEXT_PAD, textStyle } from './textStyle.js';
 import { ACCENT, DEFAULTS, NOTE } from '@mirro/shared';
 import { askText } from '../ui/overlays.jsx';
 import { endVoice, speakInto } from '../ui/voice.js';
@@ -413,6 +413,7 @@ export class CanvasController {
     const dragged = r.w * this.cam.zoom > 8 && r.h * this.cam.zoom > 8 && type !== 'sticky';
     const box = dragged ? r : { x: d.start.x - def.w / 2, y: d.start.y - def.h / 2, w: def.w, h: def.h };
     const fields = { type, x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.w), h: Math.round(box.h), text: '' };
+    Object.assign(fields, startAsBody(type));
     if (type === 'sticky') fields.fill = this.lastStickyColor || NOTE.yellow;
     if (type === 'frame') {
       fields.text = 'Frame';
@@ -630,6 +631,7 @@ export class CanvasController {
       fontWeight: isFrame ? 600 : style.bold ? 700 : 400,
       fontStyle: style.italic ? 'italic' : 'normal',
       textDecoration: style.underline ? 'underline' : 'none',
+      textTransform: style.caps ? 'uppercase' : 'none',
     });
   }
 
@@ -665,7 +667,7 @@ export class CanvasController {
 
   /** Give the selected text these styles, as one undo step. */
   styleText(patch) {
-    const resizes = ['fontSize', 'bold', 'italic'].some((k) => k in patch);
+    const resizes = ['fontSize', 'bold', 'italic', 'caps'].some((k) => k in patch);
     this.store.stopCapturing();
     this.store.updateMany(this.textSelection().map((o) => [
       o.id, { ...patch, ...(resizes && o.type === 'text' && textBox({ ...o, ...patch })) },
@@ -702,7 +704,7 @@ export class CanvasController {
     const show = b && !dragging && intersects(b, this.viewRect());
     bar.style.visibility = show ? 'visible' : 'hidden';
     if (!show) return;
-    const GAP = 12, POPOVER = 176; // px; the tallest menu that opens from the bar, with its gap
+    const GAP = 12, MENU = 190, STYLES = 300; // px; the tallest menu that opens from the bar, and the longer list of styles, with their gap
     const w = bar.offsetWidth, h = bar.offsetHeight;
     // keep clear of the selection bar at the top, the tools on the left and the panel buttons on the right
     const under = (selector) => { const el = this.host.querySelector(selector); return el ? el.offsetTop + el.offsetHeight : 0; };
@@ -715,7 +717,9 @@ export class CanvasController {
     const x = Math.min(Math.max((p.x + q.x - w) / 2, 74), this.w - right - w);
     bar.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
     // menus open away from the text if they fit there
-    bar.classList.toggle('menus-up', above ? y > POPOVER : y + h + POPOVER > this.h);
+    const up = (menu) => (above ? y > menu : y + h + menu > this.h);
+    bar.classList.toggle('menus-up', up(MENU));
+    bar.classList.toggle('styles-up', up(STYLES));
   }
 
   // ---------- render loop ----------
